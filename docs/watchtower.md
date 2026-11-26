@@ -1,0 +1,1198 @@
+# Watchtower — Runtime Invariant Registry and Diagnostics Specification
+
+**Document status:** Ready for implementation (M0)  
+**Version:** 0.5  
+**Intended audience:** Library maintainers, implementers, reviewers, and prospective contributors  
+**Language baseline:** C++20  
+**Namespace:** `watchtower`  
+**Working repository name:** `watchtower`  
+**Decision record:** [Appendix A](#appendix-a--decision-record) (D1–D16 and the naming decision, made 2026-11-25)  
+**Prior-art audit:** [watchtower-prior-art.md](watchtower-prior-art.md)
+
+Conventions: when capitalised, MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as defined in RFC 2119. Code blocks show the shape of the API and its semantics. Exact headers, `noexcept` specifiers and overload sets are implementation details unless the text says otherwise.
+
+---
+
+## 1. Summary
+
+Watchtower is a C++ library for registering, executing, scheduling, and reporting application-level runtime invariants and consistency checks.
+
+It is not primarily an assertion macro library. Its central abstraction is a registry of named rules. The execution of those rules is controlled separately from the code that defines them. Rules can be checked manually, at named application phases, on events, periodically, or under sampling policies. Results include status, timing, failure context, and history.
+
+Watchtower stores enough state to answer *what is failing now, since when, and how often*. Long-term storage, cross-process aggregation and alerting belong to the application's telemetry stack, which Watchtower feeds through observers (§16).
+
+## 2. Problem statement
+
+Applications often have important correctness conditions that span multiple components and cannot be expressed conveniently as a single precondition or postcondition.
+
+Examples:
+
+- Resource count matches resource table size.
+- Active connections do not exceed a configured limit.
+- Job accounting reconciles submitted, running, completed, and cancelled work.
+- Cache entries have valid ownership/reference relationships.
+- Memory use remains within a budget.
+- A graph has no invalid references.
+- A subsystem's state remains internally consistent after an update.
+
+Several of these checks cost O(n) or more. A full traversal of a large graph or cache is too expensive to run after every update, but worth running at a phase boundary or on a sampled subset of updates. Cost-aware scheduling is therefore a core concern, not an optimisation.
+
+These checks are often scattered among assertions, logs, test code, and debugging routines. They are difficult to discover, selectively enable, schedule, aggregate, and inspect during a running application.
+
+Watchtower provides a central registry and a consistent model for evaluating and reporting these checks at runtime.
+
+## 3. Goals
+
+1. Register named consistency rules.
+2. Execute rules individually, by category, or all together.
+3. Support explicit execution and scheduling policies.
+4. Record evaluation outcomes (§10.1) and evaluation timing.
+5. Provide failure context and optional diagnostic descriptions.
+6. Track counts, last result, failure streaks, and history.
+7. Allow runtime enable/disable through a local API.
+8. Allow applications to integrate lifecycle phases and event triggers.
+9. Keep the core independent of telemetry, logging, UI, and network dependencies.
+10. Make rule execution predictable. By default, rules run serially on the calling thread, and no registry lock is held while a user callback (check, diagnostic, or observer) runs.
+
+## 4. Non-goals
+
+- Replacing `assert`, preconditions, postconditions, or contract libraries.
+- Automatically discovering all invariants in a program.
+- Being a telemetry backend or metrics server.
+- Remotely controlling production applications by itself.
+- Automatically repairing invalid state.
+- Guaranteeing that a rule is pure or side-effect-free. Purity is strongly recommended and documented, but not enforced.
+- Providing a distributed rule engine.
+
+The following are not part of v1 (D13). Each one can be added later without breaking the v1 API (§25):
+
+- Rules that depend on other rules' results, or any implicit ordering between rules.
+- Asynchronous or coroutine evaluation.
+- Library-driven parallel evaluation, and executor hooks.
+- Compile-time stripping of rules. Runtime disable costs one branch (§19). §21 documents a recipe for applications that want to strip rules from a build.
+- Retrying a callback (LOCKED-9).
+
+## 5. Terminology
+
+| Term | Definition |
+|---|---|
+| Rule | A named callable that evaluates a condition, plus its metadata (§9) |
+| Rule ID | An opaque handle that identifies one rule within one registry; never valid again once the rule is removed |
+| Registration | A move-only handle returned when a rule is added; removes the rule when destroyed (§17.3) |
+| Registry | Owns rule definitions and runtime state |
+| Evaluation | One execution of a rule |
+| Verdict | What a check callback returns: an outcome, message and context (§10.2) |
+| Result | The recorded outcome and diagnostics of an evaluation (§10.3) |
+| Outcome | The verdict of an evaluation: `pass`, `fail`, `error`, or `disabled` |
+| Severity | Importance of a rule, fixed at registration, independent of outcome |
+| Category | One user-defined grouping string per rule |
+| Context | Ordered key/value pairs attached to a verdict and result |
+| History | Bounded per-rule sequence of past results |
+| Observer | A callback notified of each recorded result |
+| Action | What an observer does in response to a result. This is documentation vocabulary, not a separate API type. |
+| Scheduler | The optional component (separate target) that decides when to request evaluations |
+| Signal | A named point at which the application asks the scheduler to run subscribed rules. "Phase" (e.g. `after_update`) and "event" are both signals. |
+| Tick | One application-defined advance of the scheduler (e.g. a frame or loop iteration). It carries no time meaning. |
+
+## 6. Locked decisions
+
+| ID | Decision |
+|---|---|
+| LOCKED-1 | Watchtower targets C++20. |
+| LOCKED-2 | The namespace is `watchtower`. |
+| LOCKED-3 | Core depends only on the C++ standard library. In particular, it has no dependency on a logging, telemetry, GUI, networking or formatting library. |
+| LOCKED-4 | Rules are explicitly registered; the library does not attempt automatic discovery. |
+| LOCKED-5 | Rule evaluation and rule response/action are separate concerns. |
+| LOCKED-6 | Rules must be named and discoverable through the registry. |
+| LOCKED-7 | Runtime enable/disable is a supported capability. |
+| LOCKED-8 | Rule results are structured data and are not tied to one output format. |
+| LOCKED-9 | Watchtower never retries a callback. Callers may re-run a rule explicitly. |
+| LOCKED-10 | Core must not execute arbitrary registered rules on an implicit background thread. Scheduling is driven by an explicit scheduler or caller. |
+| LOCKED-11 | Public names follow standard-library style (§11.1), so Watchtower code reads like standard-library code. |
+
+## 7. Resolved decisions
+
+The 0.2 OPEN items, and how they were resolved:
+
+| ID | Topic | Resolution | Decision |
+|---|---|---|---|
+| OPEN-1 | Check callback signature | A check returns `bool` or `verdict` (§10.2) | D1 |
+| OPEN-2 | Exceptions from callbacks | Always caught and converted to `error`; no propagate option (§12.2) | D3 |
+| OPEN-3 | Severity | `info`, `warning`, `error`, `critical`; fixed per rule (§9) | D5 |
+| OPEN-4 | History storage | Per-rule ring buffer plus aggregates (§14) | D11 |
+| OPEN-5 | Thread-safety model | Internally synchronised; no lock held during callbacks (§17) | D7 |
+| OPEN-6 | Scheduling API | Separate target; `signal` / `tick` / `poll` (§13) | D10 |
+| OPEN-7 | Category hierarchy | One category string, exact match; `.` hierarchy by convention only (§9) | D6 |
+| OPEN-8 | Dependency rules | Not in v1 (§4) | D13 |
+| OPEN-9 | Actions | A single observer concept (§16) | D9 |
+| OPEN-10 | Context representation | Ordered string key/value pairs (§10.2) | D1 |
+| OPEN-11 | Result retention | 32 per rule by default; `all` or `non_pass` (§14) | D11 |
+| OPEN-12 | Async evaluation | Not in v1 (§4) | D13 |
+| OPEN-13 | Rule removal semantics | Wait for other threads; defer on own thread (§17.3) | D8 |
+| OPEN-14 | Sampling strategy | Random probability per trigger firing, seeded (§13) | D10 |
+| OPEN-15 | Export formats | Optional separate integrations; core provides text only (§8) | D12 |
+
+## 8. Architecture
+
+Logical components:
+
+1. **Rule definition** — name, category, severity, description, check callback, optional diagnostic callback, initial enabled state.
+2. **Registry** — owns rule identities, enablement, state and history, and evaluates rules. The evaluator is internal to the registry and is not a public type.
+3. **History** — bounded per-rule result retention and aggregates.
+4. **Observers** — callbacks invoked after each recorded result, outside rule execution.
+5. **Text reporter** — converts results and status snapshots to human-readable text.
+6. **Scheduler** — optional. It decides which rules to request, and when.
+
+Targets (§22):
+
+| Target | Contains |
+|---|---|
+| `watchtower::core` | Components 1–5 |
+| `watchtower::scheduler` | Component 6. Depends on core. |
+| Later integrations (M5) | Machine-readable output (e.g. JSON) and example observer integrations. Each is a separate target and never part of core. |
+
+The registry MUST NOT require a scheduler. Applications can call `run` directly.
+
+## 9. Rule model
+
+```cpp
+namespace watchtower {
+
+using check_function    = std::function<verdict()>;      // a bool-returning callable converts (§10.2)
+using diagnose_function = std::function<std::string()>;
+
+struct rule {
+    std::string          name{};                                 // required, unique in the registry
+    std::string          category{};                             // may be empty
+    watchtower::severity severity = watchtower::severity::error;
+    std::string          description{};
+    check_function       check{};                                // required
+    diagnose_function    diagnose{};                             // optional; called on fail/error only
+    bool                 enabled = true;
+};
+
+}
+```
+
+- **Name.** It MUST match `[A-Za-z0-9_.-]{1,128}` and MUST be unique within a registry. Applications that need namespacing encode it in the name with `.`, e.g. `net.connections_within_limit`.
+- **Category.** One string per rule. It may be empty; if not, it uses the same character set as names. `run_category` matches the category exactly. A dotted hierarchy (`net.tcp`) is a naming convention only, and v1 does no prefix matching.
+- **Severity.** Fixed at registration and copied into every result. Escalation is expressed as separate rules (e.g. `connections.soft_limit` as a warning, `connections.hard_limit` as critical).
+- **Enabled.** The initial state. After registration it is changed with `enable`/`disable`. It is configuration, not history, so clearing history or counters never changes it.
+- **Invalid definitions.** An invalid name, an invalid category, or an empty `check` is rejected with `errc::invalid_definition`. A duplicate name is rejected with `errc::duplicate_name`.
+- **Construction.** `rule` is an aggregate. Documentation and examples MUST construct it with designated initialisers. Positional aggregate initialisation is not supported, so that members can be added later (§25).
+- **Default member initialisers.** Every member of a public aggregate (`rule`, `registry_options`) MUST have one, even if it is just `{}`. Otherwise GCC's `-Wmissing-field-initializers` (enabled by `-Wextra`) warns whenever a designated initialiser omits that member, which breaks user builds that use `-Werror`. This was verified with GCC 12.2.
+
+`rule_id` is an opaque value made of an index and a generation counter. It is cheap to copy, equality-comparable and hashable. After a rule is removed, every operation on its ID returns `errc::unknown_rule`, even if a new rule later reuses the same index.
+
+## 10. Results
+
+### 10.1 Outcome and severity
+
+```cpp
+enum class outcome  { pass, fail, error, disabled };
+enum class severity { info, warning, error, critical };
+```
+
+- `fail` means the invariant evaluated to false.
+- `error` means the evaluation could not produce a valid answer. Causes include an exception, application state that the check needs being unavailable, a check that returned no verdict, and recursion (§12.3).
+- `disabled` means the rule was requested while disabled and was not evaluated.
+
+Severity is independent from outcome. A warning rule can fail; a critical rule can pass.
+
+The set of `outcome` enumerators is not guaranteed to be closed. Code that switches on `outcome` MUST handle unknown values, for example with a `default:` branch. The underlying values are unspecified. This keeps `degraded` addable later (§25).
+
+### 10.2 Verdict and context
+
+```cpp
+using context_value = std::string;                                  // see §25: may become a variant
+using context       = std::vector<std::pair<std::string, context_value>>;
+
+std::string to_string(const context_value&);                        // v1: returns the string
+
+struct verdict {
+    watchtower::outcome outcome = watchtower::outcome::error;
+    std::string         message = "no verdict set";
+    watchtower::context context;
+
+    verdict() = default;
+    template <std::same_as<bool> B> verdict(B passed);              // implicit, from exactly bool
+
+    static verdict pass();
+    static verdict fail (std::string message = {}, watchtower::context context = {});
+    static verdict error(std::string message = {}, watchtower::context context = {});
+};
+```
+
+- A check callable may return either `bool` or `verdict`. A `bool` return converts implicitly to `pass`/`fail`, so `check_function` accepts both kinds of callable. The constructor is constrained to *exactly* `bool`, so a check that accidentally returns an integer or a pointer does not compile.
+- A default-constructed `verdict` is `error` with the message "no verdict set". A check that forgets to set its verdict never reports `pass`.
+- If a verdict carries any outcome other than `pass`, `fail` or `error`, it is recorded as `error` with the message "invalid outcome from check".
+- Context is an ordered list of key/value pairs, kept in insertion order. Duplicate keys are permitted and preserved. Code that *reads* context values (reporters, observers) SHOULD convert them with `watchtower::to_string`, so that it keeps working if values become typed (§25).
+
+### 10.3 Result
+
+```cpp
+struct result {
+    rule_id                    id;
+    std::string                name;
+    std::string                category;
+    watchtower::outcome        outcome;
+    watchtower::severity       severity;
+    std::uint64_t              sequence;      // registry-global, strictly increasing; 0 if not recorded
+    std::optional<std::chrono::system_clock::time_point> started_at;   // only if a wall clock is configured
+    std::chrono::nanoseconds   duration;      // the check callback only (§12.1 step 7)
+    std::string                message;
+    watchtower::context        context;
+    std::optional<std::string> exception;     // what() of a caught exception, or "unknown exception"
+    std::optional<std::string> diagnostics;   // output of the diagnose callback
+    std::optional<std::string> diagnostics_error;   // set if the diagnose callback threw
+};
+```
+
+- Duration is always measured with the registry's steady clock (§11.2). It is injectable for tests.
+- `started_at` is present only if a wall clock is configured.
+- A failure in the diagnose callback MUST NOT change the outcome. It is reported in `diagnostics_error` instead.
+- **Results that are returned but not recorded** have `sequence == 0` and zero duration. These are `disabled` results (D4) and recursion rejections (§12.3). They are returned to the caller only: they are not counted, not stored in history, and not passed to observers.
+
+## 11. API
+
+### 11.1 Naming and style conventions
+
+Watchtower follows standard-library naming (LOCKED-11):
+
+- Every identifier in namespace `watchtower` is lower-case `snake_case`. This covers types, class templates, functions, variables, data members, enumerators, concepts, type aliases and nested namespaces. Examples: `watchtower::registry`, `watchtower::rule_id`, `outcome::pass`, `registry::run_category`.
+- Template parameters follow standard-library practice (`T`, `F`, `Rep`).
+- Macros, if any are ever needed, are upper-case with a `WATCHTOWER_` prefix. Macros are the only upper-case identifiers.
+- Because types and members share a naming style, a data member may share its type's name (`watchtower::outcome outcome;`). Inside the class, the type MUST then be named with qualification (`watchtower::outcome`, `watchtower::outcome::error`), so that the name does not change meaning within class scope.
+- Examples SHOULD avoid giving a variable the same name as its type (`watchtower::registry registry;`). It is legal, but it hides the type for the rest of that scope.
+- Source formatting uses the project owner's `.clang-format`, kept at the repository root.
+- Headers use the `.h` extension. Public headers are included as `<watchtower/name.h>` everywhere, including inside the library, so library code sees exactly what users see.
+
+### 11.2 Registry
+
+```cpp
+namespace watchtower {
+
+enum class retention { all, non_pass };
+
+struct registry_options {
+    std::size_t history_capacity = 32;                 // per rule; 0 disables history
+    retention   history_retention = retention::all;
+    std::function<std::chrono::steady_clock::time_point()> steady_now{};   // empty: steady_clock::now
+    std::function<std::chrono::system_clock::time_point()> wall_now{};     // empty: no timestamps
+    std::function<void(std::string_view what)> on_observer_error{};        // optional
+};
+
+using observer = std::function<void(const result&)>;
+
+class registry {
+public:
+    explicit registry(registry_options options = {});
+    registry(const registry&) = delete;
+    registry& operator=(const registry&) = delete;
+    registry(registry&&) = delete;                     // callbacks and handles refer to it
+    registry& operator=(registry&&) = delete;
+    ~registry();                                       // precondition: no live handles (§17.3)
+
+    expected<registration>          add(rule definition);
+    std::optional<rule_id>          find(std::string_view name) const;
+    expected<void>                  enable(rule_id id);
+    expected<void>                  disable(rule_id id);
+    expected<void>                  remove(rule_id id);
+
+    expected<result>                run(rule_id id);
+    std::vector<result>             run_category(std::string_view category);
+    std::vector<result>             run_all();
+
+    std::vector<rule_status>        snapshot() const;
+    expected<std::vector<result>>   history(rule_id id) const;   // oldest first
+    expected<void>                  clear(rule_id id);
+    void                            clear_all();
+
+    observer_registration           add_observer(observer callback);
+    std::uint64_t                   observer_error_count() const;
+};
+
+}
+```
+
+- `find` returns `std::nullopt` for an unknown name. Absence is a normal answer, not an error.
+- `run_category` and `run_all` evaluate matching *enabled* rules in rule-registration order, and return their results in that order. Disabled rules are skipped and produce no entry. An unknown or empty category yields an empty vector.
+- `snapshot` and `history` return copies (§17.1).
+- `rule_status` is specified in §14.
+
+### 11.3 Error reporting
+
+API errors (§18.1) are returned, never thrown:
+
+```cpp
+enum class errc { unknown_rule, duplicate_name, invalid_definition, scheduler_config };
+
+struct error {
+    errc        code;
+    std::string message;       // identifies the operation, and the rule or requested ID/name
+};
+
+template <class T> class [[nodiscard]] expected;   // also expected<void>
+```
+
+- `watchtower::expected<T>` implements the subset of `std::expected<T, watchtower::error>` that the library needs, with identical member names: `has_value()`, `explicit operator bool()`, `value()`, `error()`, `operator*` and `operator->`.
+- When `__cpp_lib_expected` is available, it MAY become an alias for `std::expected<T, watchtower::error>`, with no source change for code that uses only that subset.
+- Calling `value()` on an error is a caller bug. With exceptions enabled it throws `watchtower::bad_expected_access`, which derives from `std::exception`. Without exceptions it calls `std::abort()`. Code SHOULD test `has_value()` rather than depend on the exception type, because the type changes if `expected` becomes an alias for `std::expected`.
+- The library MUST build and pass its tests under `-fno-exceptions` (§20).
+
+### 11.4 Quick start
+
+```cpp
+class resource_manager {
+public:
+    explicit resource_manager(watchtower::registry& checks)
+        : count_check_{checks.add({
+              .name     = "resources.count_matches_table",
+              .category = "resources",
+              .severity = watchtower::severity::error,
+              .check    = [this] { return active_count() == resources_.size(); },
+          }).value()}
+    {}
+
+    std::size_t active_count() const;
+
+private:
+    std::vector<resource>    resources_;
+    std::size_t              limit_ = 1024;
+    watchtower::registration count_check_;   // declared last, so destroyed first (§17.3)
+};
+
+// A check that reports context on failure:
+.check = [this]() -> watchtower::verdict {
+    const auto active = active_count();
+    if (active > limit_) {
+        return watchtower::verdict::fail("over limit", {{"active", std::to_string(active)},
+                                                        {"limit",  std::to_string(limit_)}});
+    }
+    return watchtower::verdict::pass();
+},
+
+// Running checks:
+auto one = checks.run(id);                  // expected<result>
+auto set = checks.run_category("resources"); // std::vector<result>
+```
+
+## 12. Evaluation behaviour
+
+### 12.1 Basic evaluation
+
+`run(id)` performs these steps. "[locked]" marks steps performed while holding the registry mutex (§17.1). All other steps run without it.
+
+1. **[locked]** Resolve the rule. An unknown or removed ID returns `errc::unknown_rule`.
+2. **[locked]** If the rule is disabled, return a `disabled` result (§10.3) and stop. Otherwise, register this evaluation as in flight for the rule (§17.3) and keep a reference to its definition.
+3. If the rule is already in flight on the calling thread, return an `error` result with the message "recursive evaluation" (§12.3) and stop. This result is not recorded.
+4. Mark the rule in flight on the calling thread. Record the start time: steady clock, plus wall clock if configured.
+5. Invoke the check callback. If it throws, the outcome is `error` (§12.2).
+6. Convert the verdict to an outcome (§10.2).
+7. Record the duration. It covers step 5 only, and excludes diagnostics and observers.
+8. If the outcome is `fail` or `error` and the rule has a diagnose callback, invoke it and store its output in `diagnostics`. If it throws, keep the outcome and store the exception text in `diagnostics_error`.
+9. **[locked]** Assign the next sequence number, update aggregates (§14), and append to history.
+10. Notify observers (§16).
+11. Clear the in-flight marks from steps 2 and 4. If a removal of this rule was deferred or is waiting (§17.3), let it proceed.
+12. Return the result.
+
+Because step 11 follows step 10, the rule is still in flight while its observers run. An observer that re-runs the same rule therefore gets a recursion error instead of recursing without bound.
+
+### 12.2 Exceptions
+
+An exception thrown by a check callback MUST be caught and converted to `error`, and evaluation of the other requested rules continues. The catch is `catch (...)`. For an exception derived from `std::exception`, `result::exception` holds `what()`. For any other exception it holds `"unknown exception"`. Propagating exceptions is not supported.
+
+Exceptions from diagnose callbacks (§12.1 step 8) and observers (§16) are also caught, and never change a result.
+
+When the library is built without exceptions (`__cpp_exceptions` undefined), the `try`/`catch` blocks are compiled out. Callbacks cannot throw in that configuration.
+
+### 12.3 Re-entrancy
+
+Rules MUST NOT implicitly trigger the entire registry.
+
+Recursive evaluation is detected using a thread-local set of rules that are in flight on the current thread. A request to evaluate a rule already in that set does not invoke the callback. It returns an unrecorded `error` result with the message "recursive evaluation". Detection covers direct self-recursion, indirect cycles (A → B → A), and observers that re-run their triggering rule (§12.1).
+
+Evaluating a *different* rule from inside a callback is permitted. If a rule calls `run_category` on its own category, the other rules run and the calling rule is rejected as recursive.
+
+Evaluations of the same rule on different threads are not recursion (§17.2).
+
+### 12.4 Side effects
+
+Rules should be observational and avoid mutating application state. Watchtower cannot enforce purity. Documentation must warn that a check can perturb the system if it performs side effects or blocks.
+
+## 13. Scheduling
+
+Scheduling lives in the optional `watchtower::scheduler` target. It is separate from evaluation, and `rule` carries no scheduling fields. Explicit `registry::run` calls always execute an enabled rule, whatever its schedule.
+
+```cpp
+class scheduler {
+public:
+    explicit scheduler(registry& checks);                       // seeded from std::random_device
+    scheduler(registry& checks, std::uint64_t seed);            // deterministic sampling
+
+    expected<void> on_signal  (rule_id id, std::string_view signal);
+    expected<void> every_ticks(rule_id id, std::uint64_t n);
+    expected<void> every      (rule_id id, std::chrono::steady_clock::duration period);
+    expected<void> sample     (rule_id id, double probability);
+    void           unschedule (rule_id id);                     // removes all of the rule's schedules
+
+    std::vector<result> signal(std::string_view name);
+    std::vector<result> tick();
+    std::vector<result> poll(std::chrono::steady_clock::time_point now);
+};
+```
+
+**Triggers:**
+
+- `signal(name)` evaluates rules subscribed to that signal. Phases and events are both signals.
+- `tick()` advances the tick counter. A rule scheduled with `every_ticks(id, n)` runs on every n-th tick counted from when it was scheduled.
+- `poll(now)` evaluates periodic rules that are due. The application passes the time in, so tests stay deterministic.
+  - A rule's first `poll` after `every` sets its baseline and does not run it.
+  - After that, the rule runs when `now - last_run >= period`, and then `last_run = now`.
+  - Missed periods collapse into a single run.
+
+**Sampling:**
+
+- `sample(id, p)` applies to every trigger of that rule. Each time a trigger fires, the rule is evaluated with probability `p`.
+- The generator is a `std::mt19937_64` seeded from the constructor.
+- Without sampling, the rule always runs when triggered.
+
+**Batch semantics:**
+
+- One `signal`, `tick` or `poll` call evaluates each rule at most once, even if several of its schedules match.
+- Rules are evaluated in rule-registration order.
+- The returned vector contains results for rules that were evaluated. Disabled rules and rules not selected by sampling are omitted.
+- A schedule whose rule has been removed is dropped the next time it would fire.
+
+**Errors:**
+
+- `errc::unknown_rule` for an unknown ID.
+- `errc::scheduler_config` for `n == 0`, `period <= 0`, or `p` outside `[0, 1]`.
+
+**Threading and lifetime:**
+
+- A `scheduler` is not thread-safe. The application drives it from one thread at a time.
+- The rules it evaluates follow the registry's threading rules (§17).
+- The registry MUST outlive the scheduler.
+
+There is no executor in v1: the scheduler never creates threads. Schedule evaluation MAY scan all scheduled rules linearly. An indexed design is introduced only if benchmarks (§19) show the scan matters.
+
+## 14. State and history
+
+Only recorded results (`pass`, `fail` and `error` evaluations) update state and history. Unrecorded results never do (§10.3).
+
+```cpp
+struct rule_status {
+    rule_id              id;
+    std::string          name;
+    std::string          category;
+    watchtower::severity severity;
+    bool                 enabled;
+
+    std::uint64_t evaluations;       // recorded results
+    std::uint64_t passes;
+    std::uint64_t failures;          // outcome fail
+    std::uint64_t errors;            // outcome error
+    std::uint64_t failure_streak;    // consecutive non-pass results; reset by pass
+
+    std::optional<watchtower::outcome>                    last_outcome;
+    std::optional<std::chrono::steady_clock::time_point>  last_evaluated;
+    std::optional<std::chrono::steady_clock::time_point>  last_passed;
+    std::optional<std::chrono::steady_clock::time_point>  last_failed;   // last fail or error
+
+    std::chrono::nanoseconds max_duration;
+    std::chrono::nanoseconds total_duration;
+    std::chrono::nanoseconds mean_duration() const;   // total_duration / evaluations; zero if none
+};
+```
+
+- **History.** A per-rule ring buffer of `result` copies, holding `registry_options::history_capacity` entries (default 32). A capacity of 0 disables history. With `retention::non_pass`, only `fail` and `error` results are stored. Aggregates count every recorded result regardless of retention.
+- **Sequence numbers.** Registry-global and strictly increasing. They are never reset.
+- **`clear(id)` / `clear_all()`.** These reset history, all counters, the streak, the `last_*` times, and the max and total duration. They keep the definition and the enabled flag. Sequence numbering continues.
+- **Clocks.** The `last_*` times use the steady clock, so a reporter can compute "how long ago" (and so detect staleness, §15) without a wall clock.
+
+## 15. Diagnostics and reporting
+
+Reporter output must include, where available:
+
+- Rule name.
+- Category.
+- Severity.
+- Outcome.
+- Timestamp.
+- Duration.
+- Message.
+- Context.
+- Diagnostic text.
+- Failure count and streak.
+
+Failure count and streak are aggregate state (§14). A reporter therefore takes results together with a `snapshot()`.
+
+The core text reporter SHOULD be human-readable. Machine-readable output is a later separate target (§8), and it MUST use a stable, versioned schema.
+
+Diagnose callbacks are separate from the check so that expensive descriptions are generated only when the outcome is `fail` or `error` (§12.1 step 8).
+
+**Staleness (D16).** Watchtower does not define staleness in v1. Reporters and observers MAY flag a rule as stale when `now - last_evaluated` exceeds a threshold the application chooses.
+
+## 16. Observers
+
+```cpp
+observer_registration add_observer(observer callback);   // observer = std::function<void(const result&)>
+```
+
+- Observers are registered on the registry and receive every *recorded* result. They are not notified of unrecorded results: `disabled` results and recursion rejections.
+- They run synchronously on the evaluating thread, in registration order, with no registry lock held (§12.1 step 10).
+- When rules run concurrently on different threads (§17.2), observers may be called concurrently. Observer code MUST be safe for that.
+- An observer receives `const result&`. It cannot alter the result.
+- An exception thrown by an observer is caught. It increments `observer_error_count()` and is passed to `registry_options::on_observer_error`, if set. The remaining observers still run, and the result is unaffected.
+- An observer may call any registry operation (§17.1). Re-running the rule that triggered it yields a recursion error (§12.3). An observer may also ask a scheduler to run that rule later.
+- `observer_registration` is move-only and `[[nodiscard]]`. Destroying it removes the observer, with the same wait/defer rules as rule removal (§17.3). `release()` detaches it.
+- Per-rule filtering, thresholds ("report after N consecutive failures") and report-on-change are written inside the observer, using `result` fields and `snapshot()`. The core has no per-rule observer lists.
+
+Examples of actions an observer can perform:
+
+- Log a failure.
+- Increment a metrics counter.
+- Notify an application callback.
+- Mark a subsystem unhealthy.
+- Request a shutdown.
+- Trigger a diagnostic snapshot.
+
+The core MUST NOT perform automatic repair.
+
+## 17. Concurrency and lifetime
+
+### 17.1 Locking
+
+1. A single registry mutex protects rule definitions, enabled flags, aggregates and history.
+2. The mutex is never held while a user callback runs: a check, diagnose callback, or observer (§12.1).
+3. A callback may call any registry operation. Changes take effect for evaluations that *start* afterwards. An evaluation already in flight completes using the definition it started with.
+4. Snapshots and history reads return copies.
+
+### 17.2 Concurrent evaluation
+
+- Default execution is serial and caller-driven. The library never creates threads.
+- The registry may be used from several threads. Concurrent `run` calls are permitted, including for the same rule.
+- Each evaluation's state update (§12.1 step 9) is applied under the mutex, so aggregates stay consistent. Results are recorded in completion order, and each keeps its own sequence number.
+- Whether a user callback is safe to run concurrently with itself is the application's responsibility. Watchtower cannot make application objects thread-safe.
+- Recursion detection is per thread, so concurrent evaluations are never treated as recursion.
+
+### 17.3 Removal and registration lifetime
+
+```cpp
+class [[nodiscard]] registration {                   // move-only
+public:
+    registration(registration&&) noexcept;
+    registration& operator=(registration&&) noexcept;   // removes the currently held rule first
+    ~registration();                                    // removes the rule unless released or moved-from
+    rule_id id() const noexcept;
+    rule_id release() noexcept;                         // detach: the rule stays registered
+};
+```
+
+`remove(id)` — called directly or through `~registration` — behaves as follows:
+
+- After the call starts, no new evaluation of the rule starts. New requests return `errc::unknown_rule`.
+- If the rule is being evaluated on **other** threads, `remove` blocks until those evaluations finish, including their observers. It waits without holding the registry mutex. Once it returns, the rule's callbacks are guaranteed not to be running on another thread, which is what an object needs before it is destroyed.
+- If the **calling** thread is itself evaluating the rule (e.g. a check or observer removes its own rule), removal is deferred until that evaluation completes, and `remove` returns immediately. It never deadlocks on itself.
+- Removing an already-removed rule returns `errc::unknown_rule`. `~registration` ignores that error.
+- **Caveat (documented, as for `std::jthread::join`):** a thread that calls `remove` while holding a lock that the rule's callback needs on another thread will deadlock.
+
+Lifetime rules:
+
+- The registry MUST outlive every `registration` and `observer_registration` issued by it. Destroying a registry while any of them are alive is undefined behaviour, and debug builds assert.
+- The registry guarantees that a rule's definition stays valid for the duration of any evaluation of that rule, even while a removal is pending.
+- The recommended pattern is to store the `registration` as the **last** data member of the object that its check captures. Members are destroyed in reverse order of declaration, so the rule is removed before anything it references is destroyed (§11.4).
+
+## 18. Error handling
+
+### 18.1 API errors
+
+These are returned as `watchtower::expected` with `watchtower::error` (§11.3), and never thrown:
+
+| `errc` | Raised by |
+|---|---|
+| `unknown_rule` | Any operation given an unknown or removed `rule_id` |
+| `duplicate_name` | `add` |
+| `invalid_definition` | `add`: invalid name or category, or empty `check` |
+| `scheduler_config` | Scheduler configuration with invalid parameters |
+
+`error::message` identifies the operation and the rule. For an unknown rule, it gives the requested ID.
+
+### 18.2 Evaluation errors
+
+These are recorded in a `result`, or returned as an unrecorded result, and never thrown to the caller of `run`:
+
+| Cause | Effect |
+|---|---|
+| Check callback exception | Outcome `error`, with `exception` set (§12.2) |
+| Check returned no verdict, or an invalid outcome | Outcome `error` (§10.2) |
+| Recursive evaluation | Unrecorded `error` result (§12.3) |
+| Diagnose callback exception | Outcome unchanged, with `diagnostics_error` set (§12.1 step 8) |
+| Observer exception | No effect on any result; counted and passed to the hook (§16) |
+
+## 19. Performance
+
+- Registry lookup by `rule_id` MUST be O(1). Lookup by name SHOULD be efficient for many rules.
+- A disabled rule MUST cost no more than one enabled-flag check when a category or scheduler run reaches it, and nothing when it is not requested.
+- History MUST be bounded.
+- Callback duration MUST be measured with a monotonic clock that is injectable for tests.
+- Benchmarks should include small rule sets and thousands of registered rules.
+
+No hard performance claims are made before benchmarks. Numeric targets (e.g. per-rule overhead of `run_category`, excluding the callback) will be set from a baseline measured at the end of M0.
+
+## 20. Testing
+
+The test framework is doctest. It is obtained through vcpkg's `tests` manifest feature (§22.1), only when tests are built, and it is never a dependency of core.
+
+Required test categories:
+
+1. Register, find and remove a rule.
+2. Duplicate-name rejection, and invalid name, category and check rejection.
+3. Pass/fail results from `bool` checks and from `verdict` checks. A default `verdict` is reported as `error`.
+4. Exception-to-error behaviour, including exceptions not derived from `std::exception`.
+5. Severity/outcome independence.
+6. Enable/disable: a `disabled` result leaves aggregates, history and observers untouched, and batch runs skip disabled rules.
+7. Run by category and run all, in registration order.
+8. History and aggregate counters: streak semantics (fail and error extend the streak, pass resets it), and the mean duration.
+9. Bounded retention: capacity, capacity 0, and `non_pass` mode.
+10. Timing with injected steady and wall clocks.
+11. Scheduler triggers: `signal`, `every_ticks`, `every` with `poll(fake_time)`, baseline and missed-period behaviour, at most one evaluation per call.
+12. Sampling with a fixed seed.
+13. Re-entrancy: direct and indirect recursion, and recursion via `run_category`.
+14. Registry mutation from inside checks and observers.
+15. Observer exceptions: the counter, the hook, and later observers still running.
+16. Concurrent `run` of the same and of different rules, with consistent aggregates.
+17. Deterministic tests using fake clocks and explicit scheduler advancement.
+18. A diagnose exception preserves the outcome.
+19. A stale `rule_id` after removal is reported as unknown, including after a new rule reuses the index.
+20. `clear`/`clear_all` reset exactly what §14 specifies, preserve the enabled flag, and leave sequence numbering intact.
+21. An observer that re-runs its triggering rule gets a recursion error.
+22. `registration` behaviour:
+    - Destruction removes the rule.
+    - `release()` keeps it registered.
+    - Move-assignment removes the previously held rule.
+    - Destruction while the rule runs on another thread waits for that evaluation.
+    - Self-removal from inside a check is deferred.
+23. `observer_registration` destruction and `release()`.
+
+CI (Linux, GCC and Clang) MUST:
+
+- Run the suite under AddressSanitizer and UndefinedBehaviorSanitizer.
+- Run the concurrency tests (14, 16, 22) under ThreadSanitizer.
+- Build and test with `-fno-exceptions`.
+
+MSVC and Windows CI are added in M6 (§23). Further quality-assurance measures that can be adopted are catalogued in §26.
+
+### 20.1 Where tests live
+
+- **Public-API tests** go in each target's `test/` directory, e.g. `core/test/`. They include only `<watchtower/...>` headers, and their test names start with the spec section they verify (§26.1).
+- **Internal unit tests** may sit at the bottom of the `.cpp` file they exercise, inside `#ifdef WATCHTOWER_UNIT_TESTS`. This lets tests reach file-local helpers without widening any header. The library build never defines the macro, so core never includes doctest.
+- The test executable compiles the target's sources a second time with `WATCHTOWER_UNIT_TESTS` defined, together with the `test/` files. It does not link the library.
+
+## 21. Documentation
+
+- Quick-start rule registration, using `registration` as the last data member.
+- Rule result, outcome and severity semantics.
+- Runtime enable/disable.
+- Category-based execution.
+- Signal, tick and periodic scheduling, and sampling.
+- Diagnostics and context.
+- History, aggregates and reporting, including a staleness check in a reporter.
+- Thread-safety and lifetime: §17, the member-ordering rule, and the `remove` deadlock caveat.
+- Integration guide with observer examples: logging, metrics (OpenTelemetry/Prometheus counters), gRPC health serving status, and threshold/on-change notification.
+- Guidance for writing cheap, side-effect-free checks.
+- A recipe for applications that want to compile rules out of a build, e.g. wrapping their own registration code in `#if`.
+
+## 22. Build and packaging
+
+| Item | Decision |
+|---|---|
+| Library form | Compiled library. Static by default; honours `BUILD_SHARED_LIBS`. |
+| Build system | CMake ≥ 3.24 and `CMakePresets.json` (Ninja). The presets use the vcpkg toolchain; the CMake project itself does not require vcpkg. |
+| Targets | `watchtower::core` and `watchtower::scheduler`. Integrations are separate later targets (§8). |
+| Dependencies | Core: the C++ standard library only (LOCKED-3). Tests: doctest, through the vcpkg manifest's `tests` feature. |
+| Compilers (initial) | GCC 11+ and Clang 14+ on Linux. Primary development is on WSL. |
+| Windows / MSVC | MSVC 19.30+ (VS 2022) support and CI are their own milestone, M6 |
+| Packaging | Install rules, `find_package(watchtower)` and `FetchContent` support are added in the first milestone that needs them, no later than M5. M0 needs only a buildable CMake project with the core target and tests. |
+| Versioning | SemVer. No ABI-stability promise before 1.0. |
+| License | Chosen before the first release |
+| Formatting | The owner's `.clang-format`, at the repository root |
+
+### 22.1 Repository layout
+
+```
+watchtower/
+├── CMakeLists.txt        top level: options, shared build settings, targets
+├── CMakePresets.json     Linux presets: debug, asan, tsan, no-exceptions, gcc, release
+├── vcpkg.json            test-only dependencies, behind the `tests` feature
+├── .clang-format
+├── docs/                 this specification and the prior-art audit
+└── core/                 watchtower::core
+    ├── CMakeLists.txt
+    ├── include/watchtower/   public headers
+    ├── src/                  sources and private headers
+    └── test/                 public-API tests and the test main
+```
+
+- `scheduler/` is added in M3 with the same shape.
+- Integration targets (M5) each get their own directory.
+- Windows presets are added in M6.
+
+**Build options** (all prefixed `WATCHTOWER_`):
+
+| Option | Default | Meaning |
+|---|---|---|
+| `TESTS` | `ON` only when Watchtower is the top-level project | Build the test executables |
+| `WERROR` | `OFF` | Treat warnings as errors |
+| `SANITIZE` | empty | `address,undefined` or `thread` |
+| `EXCEPTIONS` | `ON` | `OFF` builds with `-fno-exceptions` |
+
+Warnings, sanitizer flags and the exception setting apply to Watchtower's own targets only. They never propagate to a project that consumes Watchtower.
+
+## 23. Milestones
+
+- **M0 — Core registry.**
+  - Core types: `outcome`, `severity`, `verdict`, `context`, `rule`, `rule_id`, `result`, `expected`/`error`.
+  - Registry operations: `add`, `find`, `enable`, `disable` and `remove`, with `registration` and the §17.3 removal policy.
+  - Evaluation: synchronous `run`, `run_category` and `run_all`; exception conversion; re-entrancy detection; the §17 locking model.
+  - Project: CMake project, doctest, and the CI configurations from §20.
+- **M1 — Results and state.** Diagnose callbacks, aggregates and `snapshot`, history, and the text reporter.
+- **M2 — Configuration.** History capacity and retention, injectable clocks, `clear` and `clear_all`.
+- **M3 — Scheduler.** The `watchtower::scheduler` target: signals, ticks, periods and sampling.
+- **M4 — Observers.** `add_observer`, `observer_registration`, and observer error handling.
+- **M5 — Integrations and hardening.** Optional output targets (e.g. JSON), observer integration examples, packaging, and performance work against the M0 baseline.
+- **M6 — Windows.** MSVC support and Windows CI.
+
+Before each milestone starts, the quality-assurance measures that apply to it are chosen from §26 and recorded in Appendix A (§26.10).
+
+## 24. Differentiation and validation
+
+The differentiating hypothesis is a runtime registry of application-level consistency checks with discoverability, scheduling, runtime controls, history, and structured diagnostics. This is distinct from conventional function contracts and assertion macros.
+
+The prior-art audit was completed on 2026-11-25. The full report is [watchtower-prior-art.md](watchtower-prior-art.md). It covers:
+
+- Service health-check frameworks: .NET, Dropwizard, Spring, MicroProfile, Go.
+- C++ diagnostics inside larger frameworks: ROS 2 `diagnostic_updater`, F´, AUTOSAR PHM, gRPC.
+- C++ contracts and assertions: C++26 contracts, Boost.Contract, libassert, BDE, Chromium, Unreal.
+- Domain-specific verifiers: LLVM, MLIR, V8, PostgreSQL `amcheck`, SQLite, the Linux kernel.
+- Runtime-verification tools and telemetry libraries.
+
+**Finding: how Watchtower differs, and whether it is worth building.** No surveyed project provides Watchtower's model, and no C++ project provides even its registry part without a framework dependency.
+
+The *concept* is proven. .NET, Java and Go each converged independently on registries of named checks with structured results. In C++, the closest equivalent (ROS 2 `diagnostic_updater`) requires ROS, runs only on a ROS timer, has no enable/disable, timing or history, holds its lock while user tasks run, and lets task exceptions escape. The managed-runtime frameworks answer a different question ("is this service healthy enough for traffic?"). They run checks on library-owned threads and keep no per-check history.
+
+C++ projects do need what Watchtower provides, but each builds it in-house as single-purpose machinery:
+
+- Domain verifiers: LLVM `-verify-each`, MLIR's verifier toggle, V8 `--verify-heap`, PostgreSQL `amcheck`, and the per-class `OK()` idiom.
+- Non-fatal "observe and count" checking: C++26 `observe`, BDE review mode, Chromium `NotFatalUntil`, Unreal `ensure`.
+
+Contracts and assertions remain call-site checks with no registry, scheduling or history, so Watchtower complements them rather than competing.
+
+Watchtower's distinguishing combination is:
+
+1. Caller-driven scheduling across signals, ticks, periods and sampling, with no library threads.
+2. Per-rule history and streak aggregates.
+3. Severity independent of outcome.
+4. Diagnostics generated only on failure.
+5. Documented re-entrancy, lifetime and locking guarantees.
+6. A standard-library-only C++ core.
+
+No surveyed project offers more than two of these together. A standalone library is therefore worth implementing. The main risk is that the basic idea is easy to approximate with a map of lambdas, so the value must come from items 1, 2 and 5, which ad-hoc versions omit or get wrong. Watchtower must stay small enough that adopting it is cheaper than writing that map.
+
+The library should not proceed as a thin wrapper around assertions. The registry, scheduling, and history features must form the core value proposition.
+
+## 25. Future extensions (designed for, not in v1)
+
+Each of these was deliberately left out of v1. The v1 design keeps each one addable without breaking source compatibility. Implementations MUST NOT close these doors.
+
+| Extension | Origin | What v1 does to keep it possible |
+|---|---|---|
+| Typed context values (`std::variant<std::int64_t, double, bool, std::string>`) | D1 iii | `context_value` is an alias. Readers use `watchtower::to_string`. Constructing context from strings stays valid after the change. |
+| `degraded` outcome | D4 b | `outcome` is documented as open (§10.1). Streaks are defined as "non-pass", which would include `degraded`. |
+| Per-evaluation severity override | D5 B | `result::severity` is already per-result. An `std::optional<severity>` can be added to `verdict` with a default. |
+| Library-driven parallel evaluation | D7 C | Concurrent evaluation and concurrent observer calls are already permitted and specified (§16, §17.2). Batch functions can gain an execution-policy overload. |
+| Scheduling fields on `rule` | D10 B | `rule` is constructed only with designated initialisers (§9), so members with defaults can be added. |
+| Scheduler executor hook | D10 | The scheduler's batch functions return results, so an executor variant can be an added overload |
+| Scheduler-computed staleness (`is_stale(id, now)` for periodic rules) | D16 B | `last_evaluated` (steady clock) is already recorded (§14) |
+| Tags or prefix-matched categories | D6 | Categories are exact-match strings; tag or prefix queries can be added as new functions |
+| Duration budgets (warn when a check overruns) | Audit §7.3 | `max_duration` and per-result `duration` already exist |
+| "Common rules" and "common observers" helpers (frequency, freshness, heartbeat, threshold-then-report, report-on-change) | Audit §8 | These are plain rules and observers built on the public API |
+
+## 26. Quality assurance (catalogue of options)
+
+This section lists quality-assurance measures that **can** be applied to Watchtower. It is a menu, not a commitment. Which measures are adopted, in what form, and with what thresholds is decided when the relevant point is reached, usually when a milestone starts (§26.10). Adopted measures are recorded in Appendix A and only then become requirements.
+
+RFC 2119 keywords are deliberately not used in this section, because nothing here is required until it is adopted. The test categories and CI configurations already required by §20 are not affected.
+
+### 26.1 Requirements traceability
+
+- Every MUST and MUST NOT in this specification can be mapped to at least one automated test. A requirement that can't be tested at runtime can instead map to a negative compile test (§26.2), a static check, or a documented review item.
+- The mapping can live in `tests/requirements.md`: a table of spec section, requirement summary and covering test(s).
+- Test names can start with the spec section they verify, e.g. `TEST_CASE("§17.3 remove waits for evaluations on other threads")`.
+- A MUST without a covering test can be treated as blocking a milestone exit.
+
+### 26.2 Test strategy
+
+- **Unit tests** (doctest) cover the categories already required in §20.
+- **Model-based tests.** A deliberately simple, single-threaded reference model of the registry can be kept in the test tree. It would use plain containers and no locks, and cover rules, IDs and generations, enable/disable, history, aggregates, sequence numbers and clear.
+  - A harness would generate random operation sequences, apply them to both the real registry and the model, and compare every returned value and snapshot.
+  - Sequences would be seeded, with the seed printed on failure so the run can be reproduced.
+  - The harness can run a small budget of sequences on every change, and a larger one nightly.
+  - The model can grow with each milestone.
+- **Self-checks (dogfooding).** The test suite can register Watchtower rules that check Watchtower's own invariants after each test. Examples:
+  - `evaluations == passes + failures + errors`.
+  - History size never exceeds capacity.
+  - Sequence numbers in history are strictly increasing.
+  - The streak is zero whenever `last_outcome` is `pass`.
+- **Negative compile tests.** CTest cases using `try_compile` or `WILL_FAIL` can assert that the following do not compile:
+  - A check returning `int` or a pointer.
+  - Copying a `registry`, `registration` or `observer_registration`.
+  - Discarding a returned `expected` under `-Werror=unused-result`.
+- **Documentation examples.** Every code example in the user documentation can be compiled, and where runnable executed, in CI.
+
+### 26.3 Concurrency and lifetime verification
+
+The removal protocol (§17.3) and the locking rules (§17.1) are where failures would be intermittent and severe (deadlock, use-after-free), so they are the strongest candidates for extra verification.
+
+- **ThreadSanitizer** on every multi-threaded test. This is already required by §20 for the listed concurrency tests.
+- **Stress tests.** Many threads run overlapping run, remove, registration-destruction and observer-registration operations for a fixed iteration budget.
+- **Forced-interleaving tests.** The implementation can expose synchronisation hook points in test builds only, behind a `WATCHTOWER_TEST_HOOKS` macro that is off by default and compiles to nothing. Tests then force specific orderings, such as removal starting between §12.1 steps 2 and 4, and can cover every wait/defer branch of §17.3.
+- **Protocol model.** A small TLA+ (or PlusCal) model of the in-flight count and removal protocol can be model-checked before §17.3 is implemented. It would show freedom from deadlock (apart from the documented caveat) and that no callback runs after `remove` returns on another thread.
+
+### 26.4 Sanitizers and static analysis
+
+- **Sanitizers.** ASan, UBSan and TSan are already required by §20. MemorySanitizer can be added (Clang with an instrumented libc++).
+- **Warnings.** A strict warning set with `-Werror` can be used:
+  - for example, `-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wold-style-cast -Wnon-virtual-dtor -Woverloaded-virtual -Wcast-qual -Wnull-dereference`
+  - on GCC, also `-Wuseless-cast -Wduplicated-cond -Wduplicated-branches -Wlogical-op`
+- **Consumer-header check.** A translation unit that includes every public header and uses every public aggregate with designated initialisers can be compiled under that warning set, in C++20 and C++23 modes. This would catch public headers that warn in user code (as found with `-Wmissing-field-initializers`, §9).
+- **clang-tidy.** Candidate checks are `bugprone-*`, `performance-*`, `concurrency-*`, and selected `modernize-*` and `cppcoreguidelines-*`. The configuration would be kept in the repository, and every `NOLINT` would carry a justification.
+- **Formatting.** CI can check formatting with the project `.clang-format`.
+- **include-what-you-use** can be run periodically.
+
+### 26.5 Test strength
+
+- **Coverage.** Line and branch coverage (llvm-cov or gcov) can be reported. If a floor is adopted, it can be a ratchet set from a measured baseline: allowed to rise, never to fall. Coverage would be a minimum bar, not a goal.
+- **Mutation testing.** Mull (or an equivalent) can be run periodically, e.g. before milestone exits. Each surviving mutant would be either killed by a new test or recorded as equivalent.
+- **Fuzzing.** libFuzzer harnesses can target name and category validation, and the operation-sequence harness from §26.2, sharing its model. Once the scheduler exists, they can also target scheduler configuration and sequences. Corpora would be kept in the repository.
+
+### 26.6 Build matrix
+
+These are the axes a CI matrix can cover. §20 and §22 already fix the minimum: GCC and Clang on Linux, plus `-fno-exceptions`.
+
+| Axis | Possible values |
+|---|---|
+| Compiler | GCC 11 and the latest GCC; Clang 14 and the latest Clang; MSVC 19.30+ from M6 |
+| Standard library | libstdc++; libc++ (with Clang) |
+| Language mode | C++20; C++23, where `expected` becomes the `std::expected` alias (§11.3) and the same suite runs |
+| Build type | Debug, Release |
+| Linkage | Static, shared |
+| Exceptions | Enabled; `-fno-exceptions` |
+
+For shared builds:
+
+- They can use `-fvisibility=hidden` with a `WATCHTOWER_EXPORT` macro.
+- A test can link against the public API only, to catch missing exports.
+
+### 26.7 Performance verification
+
+- **Benchmarks.** A benchmark harness (e.g. nanobench) can measure:
+  - `run` of a trivial check.
+  - `run_category` and `run_all` over 10 and 10,000 rules.
+  - Skipping disabled rules.
+  - Contention with concurrent `run` calls.
+  - Scheduler `signal`, `tick` and `poll` over many schedules.
+
+  Results can be recorded per milestone and compared with the M0 baseline (§19). A regression threshold can be chosen when tracking starts.
+- **Allocation-counting tests.** Replacing global `operator new`/`delete` in tests makes it possible to assert allocation counts per operation. This would turn §19's claim about disabled rules into a check: a batch run that skips a disabled rule allocates nothing. Other operations can be held to their measured counts, so that changes to them are deliberate.
+- **Size and build cost.** Header compile time and core library binary size can be tracked.
+
+### 26.8 API review and contract documentation
+
+- Before an API freeze, and for later public additions, each public function can be reviewed against this checklist:
+  - `[[nodiscard]]` where ignoring the result is a bug.
+  - `noexcept` is accurate.
+  - `const`-correctness.
+  - Misuse is prevented at compile time or detected at runtime.
+  - Consistent with §11.1 and with the standard library.
+  - Compatible with the extensions in §25.
+- The reference documentation for each public function can state:
+  - preconditions
+  - return value and possible `errc` values
+  - complexity
+  - thread-safety
+  - exception guarantee
+- **Header hygiene** can be checked:
+  - No `using namespace` and no macros other than `WATCHTOWER_*`.
+  - No implementation types in public headers.
+  - Public headers include what they use.
+
+### 26.9 Release and maintenance
+
+- **Versioning.** SemVer, with a `CHANGELOG.md`. (SemVer itself was decided in D12.)
+- **Deprecation.** A deprecation policy can be adopted, e.g. `[[deprecated]]` for at least one minor release before removal.
+- **ABI.** ABI checking with libabigail or abi-compliance-checker can be used from 1.0.
+- **Packaging smoke tests.** Once packaging lands (§22), a consumer project can be built against the installed package and through `FetchContent`.
+- **Pinned dependencies.** Test and tool dependencies can be pinned: doctest by exact version with `URL_HASH`, and CI tool versions explicitly.
+- **Repository files.** `CONTRIBUTING.md`, `SECURITY.md`, a review checklist based on §26.8, SPDX license headers (once the license is chosen), and required CI before merging to the main branch.
+
+### 26.10 When measures are decided
+
+Before each milestone starts, the measures to apply to it are chosen from this catalogue and recorded in Appendix A, together with any thresholds (coverage floor, regression limit, fuzzing budget). The table below shows where each measure first becomes *relevant*. It is not a schedule of commitments.
+
+| Point | Measures that become relevant |
+|---|---|
+| Before M0 | Traceability (§26.1); warning set and clang-tidy (§26.4); build-matrix axes (§26.6); negative compile tests and model-based harness (§26.2); concurrency verification approach for §17.3, including whether to write the protocol model first (§26.3) |
+| End of M0 | Coverage baseline and any floor (§26.5); benchmark baseline (§26.7); API review and contract docs for the M0 API (§26.8) |
+| M1 | Model extended to history and aggregates; self-check rules; allocation-counting tests; compiled documentation examples |
+| M2 | Model extended to retention modes, clocks and `clear` |
+| M3 | Scheduler in the model-based and fuzz harnesses |
+| M4 | Observers in the model-based and concurrency tests |
+| M5 | Packaging smoke tests; repository files; performance comparison against the baseline |
+| M6 | MSVC jobs and MSVC-supported sanitizers |
+| 1.0 | ABI checking; deprecation policy |
+
+## Appendix A — Decision record
+
+These decisions were made on 2026-11-25, when the 0.1 review comments were turned into this specification. Each entry gives the question, the options considered, the outcome, and why that outcome was chosen. The body of this specification already reflects every outcome; this appendix keeps the reasoning.
+
+New decisions are appended here, including the quality-assurance measures chosen for each milestone (§26.10).
+
+Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision document, because §25 refers to them.
+
+### D1 — Check callback signature and context
+
+*Resolves OPEN-1 and OPEN-10. See §9, §10.2.*
+
+- **Question.** What can a check callback return? How is structured context represented? What does the diagnose callback return?
+- **Options.**
+  - Return type: A `bool` only · B `verdict` only · C either.
+  - Context: i message string only · ii ordered string key/value pairs · iii a map with typed (`variant`) values.
+  - Diagnose callback: a returns `std::string` · b returns structured context.
+- **Outcome.** C + ii + a. ii is implemented so that moving to iii later is straightforward: `context_value` is an alias, and readers use `to_string` (§25).
+
+  From the audit: a default-constructed `verdict` is `error`, so a check that forgets to set its result never passes.
+- **Why.**
+  - C keeps one-line checks one line while allowing rich verdicts. It is realised through a `verdict` constructor constrained to exactly `bool`, which also rejects checks that return an integer or a pointer.
+  - String pairs are ordered, printable and serialisable, and nothing needs typed values yet.
+  - The check already has the data in scope for structured context. The diagnose callback exists only for expensive text.
+
+### D2 — API error reporting
+
+*See §11.3, §18.1.*
+
+- **Question.** How do registry operations report misuse, such as an unknown rule or a duplicate name?
+- **Options.** A throw exceptions · B return `watchtower::expected<T>` · C both · D treat misuse as a fatal precondition violation.
+- **Outcome.** B. A minimal `expected`, source-compatible with `std::expected` and able to become an alias for it under C++23.
+- **Why.** It works under `-fno-exceptions` (games, embedded, low-latency code). It migrates to the standard type with no source changes. A is unusable without exceptions, C doubles the API, and D kills the process over a recoverable mistake.
+
+### D3 — Exceptions from callbacks
+
+*Resolves OPEN-2. See §10.3, §12.2.*
+
+- **Question.** Can exceptions be propagated, and how is exception information stored?
+- **Options.**
+  - Policy: A always catch and convert · B catch by default with an opt-in propagate.
+  - Storage: i the `what()` string · ii `std::exception_ptr`.
+- **Outcome.** A + i. Without exceptions the `try`/`catch` is compiled out.
+- **Why.** Propagation has no clear meaning in the middle of a batch. A string is copyable, printable and serialisable. The audit found catch-and-convert in every mature framework; ROS, the exception, has a crash path because it doesn't catch.
+
+### D4 — Outcome set and accounting of non-evaluations
+
+*See §10.1, §10.3, §14.*
+
+- **Question.** Keep `skipped`? Are `disabled` results counted, stored, or observed? Add `degraded`?
+- **Options.**
+  - `skipped`: A remove · B keep for "not sampled".
+  - Accounting of `disabled`: i returned to the caller only · ii a separate counter · iii counted and stored like any result.
+  - `degraded`: a no · b yes.
+- **Outcome.** A + i + a. `outcome` is kept open so that b can be added later (§25).
+- **Why.** `skipped` was never defined. Storing `disabled` results fills history with noise and distorts "evaluations". Severity already expresses "how bad", and only .NET among the audited libraries has `degraded`.
+
+### D5 — Severity
+
+*Resolves OPEN-3. See §9.*
+
+- **Question.** Which severity values exist, and is severity fixed per rule?
+- **Options.** A fixed per rule · B overridable per evaluation.
+- **Outcome.** A, with `info`, `warning`, `error` and `critical`. B is kept addable later (§25).
+- **Why.** Filtering and reporting by severity stay stable. Escalation is expressed as two rules.
+
+### D6 — Rule identity, names and categories
+
+*Resolves OPEN-7. See §9.*
+
+- **Question.** What is a `rule_id`? What characters may names use? One category or several tags? Is there user metadata?
+- **Options.**
+  - ID: A name only · B index plus generation counter · C a `shared_ptr` handle.
+  - Names: a any string · b a restricted character set.
+  - Grouping: i one category, exact match · ii tags · iii prefix-matched categories.
+  - User metadata: keep or drop.
+- **Outcome.** B + b + i. User metadata is dropped.
+- **Why.**
+  - The generation counter turns a stale ID into `unknown_rule` instead of silently running another rule.
+  - A restricted character set keeps names safe in every output format.
+  - One category matches the original suggested direction. Tags and prefix matching can be added later without breaking anything.
+  - Nothing consumed user metadata.
+
+### D7 — Thread-safety model
+
+*Resolves OPEN-5. See §17.1, §17.2.*
+
+- **Question.** Can the registry be used from several threads? What can callbacks do to the registry? Can the same rule run concurrently?
+- **Options.** A not thread-safe; the caller synchronises · B internally synchronised, with callbacks run unlocked · C B plus library-driven parallel evaluation.
+- **Outcome.** B. C is kept addable later (§25).
+- **Why.** Reading snapshots from another thread is a typical use. Running callbacks without the lock lets them call the registry freely; the audit found that ROS deadlocks here. C has no use case and strains LOCKED-10.
+
+### D8 — Rule removal and registration lifetime
+
+*Resolves OPEN-13. See §17.3.*
+
+- **Question.** What does removing a running rule do? Does the library help tie a rule's lifetime to what its callback captures?
+- **Options.**
+  - Removal: A reject · B defer · C wait · D wait for other threads, and defer on the calling thread.
+  - Lifetime helper: i raw IDs only · ii an RAII `registration` handle.
+- **Outcome.** D + ii.
+- **Why.** Only waiting guarantees that a callback is no longer running before the object it captured is destroyed. Deferring on the calling thread avoids self-deadlock. The handle, stored as the last data member, ties the lifetimes together automatically.
+
+### D9 — Observers and actions
+
+*Resolves OPEN-9. See §12.1, §16.*
+
+- **Question.** Are observers and actions one concept or two? Global or per rule? Can an observer re-run the rule that triggered it?
+- **Options.**
+  - Model: A one global observer list · B global plus per-rule lists · C an action interface with policies.
+  - Re-running: i the rule stays in flight while its observers run, so a re-run is recursion · ii allowed, with a depth limit.
+- **Outcome.** A + i.
+- **Why.** Every action example is "a callback that receives a result". Per-rule filtering is an `if` inside the observer. Option i reuses recursion detection, with no unbounded loops and no magic depth number.
+
+### D10 — Scheduler design
+
+*Resolves OPEN-6 and OPEN-14. See §13.*
+
+- **Question.** Is the scheduler part of core? What are the triggers? How does sampling work? Is there an executor?
+- **Options.**
+  - Placement: A a separate target, with schedules stored in the scheduler · B schedule fields on `rule`, scheduler in core.
+  - Triggers: i `signal` / `tick` / `poll(now)` · ii separate phase and event APIs.
+  - Sampling: a fixed interval · b random probability, seeded · c both.
+  - Executor: none, or a hook.
+- **Outcome.** A (B kept addable later) + i + b. No executor until a need arises (§25).
+- **Why.** Core stays small and the scheduler optional. Phases and events behave identically. A fixed interval is already covered by tick and period triggers. Passing the time in keeps tests deterministic.
+
+### D11 — History and aggregates
+
+*Resolves OPEN-4 and OPEN-11. See §14.*
+
+- **Outcome.** As recommended:
+  - a per-rule ring buffer
+  - default capacity 32, registry-wide, with 0 disabling history
+  - retention `all` or `non_pass`
+  - the streak counts consecutive non-pass results and is reset by `pass`
+  - mean duration is total ÷ count
+  - clear resets history, counters and times, but keeps configuration and sequence numbering
+  - registry-global sequence numbers
+- **Why.** A noisy rule can't evict another rule's history. `error` means the invariant is not known to hold. Total ÷ count is exact and cheap. Global sequence numbers order results across rules.
+
+### D12 — Build, packaging and dependencies
+
+*Resolves OPEN-15. See §22.*
+
+- **Outcome.** As recommended:
+  - a compiled CMake library
+  - a standard-library-only core (LOCKED-3)
+  - `watchtower::core` and `watchtower::scheduler` targets
+  - GCC 11+ and Clang 14+
+  - doctest for tests
+  - the evaluator internal to the registry
+  - SemVer with no ABI promise before 1.0
+
+  With three changes: packaging waits until a milestone needs it; MSVC and Windows get their own milestone (M6), because development is on WSL; and the license is chosen at the first release.
+- **Why.** A compiled library keeps internals out of user headers. A standard-library-only core is the point of LOCKED-3. The deferrals keep early milestones focused on the library itself.
+
+### D13 — v1 scope cuts
+
+*Resolves OPEN-8 and OPEN-12. See §4, §6.*
+
+- **Outcome.** All proposed cuts were accepted. Not in v1: dependency rules, async evaluation, library-driven parallel evaluation, an executor, compile-time stripping (a documented recipe instead), and retry. LOCKED-9 was rewritten to "never retries".
+- **Why.** Each item lacked a use case, and each can be added later without breaking the v1 API. Built-in retry would hide flapping invariants, which are exactly what Watchtower exists to expose.
+
+### D14 — Registry API surface
+
+*See §11.2.*
+
+- **Outcome.** As recommended:
+  - `run`, `run_category` and `run_all`, returning `std::vector<result>` for batches
+  - "run selected" and "update policy" dropped
+  - batch runs in registration order
+  - `registry` neither copyable nor movable
+- **Why.** The caller can loop over `run`. Schedules live in the scheduler. Callbacks and handles hold references to the registry.
+
+### D15 — Prior-art audit gate
+
+*See §24.*
+
+- **Outcome.** The audit was run before M0 and completed on 2026-11-25: [watchtower-prior-art.md](watchtower-prior-art.md). Verdict: proceed.
+
+### D16 — Staleness
+
+*See §15.*
+
+- **Question.** Should Watchtower mark a scheduled rule's last result as stale when the rule hasn't run for a while?
+- **Options.** A no staleness in core; expose the last evaluation time · B the scheduler computes staleness for periodic rules · C a `stale` outcome.
+- **Outcome.** A for v1, with B as a compatible later addition (§25).
+- **Why.** An "expected interval" only exists for periodic schedules. Staleness is a property of time since an evaluation, not an outcome of one.
+
+### Naming style
+
+*See LOCKED-11, §11.1.*
+
+- **Outcome.** Public names follow standard-library style: lower-case `snake_case` for types, functions, enumerators, concepts and aliases. Template parameters follow standard-library practice. Macros are `WATCHTOWER_`-prefixed upper case. Formatting uses the owner's `.clang-format`.
+- **Why.** Watchtower code should read like standard-library code.
+
+### Choices made while applying the decisions (open to review)
+
+These were not covered explicitly by D1–D16:
+
+- Batch runs omit disabled rules.
+- Recursion rejections are returned to the caller but not recorded.
+- The `last_*` times use the steady clock.
+- The scheduler is not thread-safe, and has `unschedule`.
+- The default severity is `error`.
+- `errc::lifetime_conflict` was dropped.
+
+---
+
+## Changes in 0.5
+
+- Folded the separate decisions document into Appendix A and deleted it. Moved this specification and the prior-art audit into `docs/`.
+- Added the repository layout (§22.1) and the unit-test conventions (§20.1). doctest is now obtained through vcpkg's `tests` manifest feature.
+- Header files use the `.h` extension (§11.1).
+
+## Changes in 0.4
+
+- Added §26, Quality assurance: a catalogue of measures that *can* be applied. Which are adopted is decided as each milestone is reached (§26.10).
+- §20 and §23 now refer to it.
+
+## Changes in 0.3
+
+- Applied decisions D1–D14 and D16 (now Appendix A) and removed all Pending notes.
+- Added LOCKED-11, standard-library naming style (§11.1). All API sketches now use `snake_case`.
+- LOCKED-3 is now "standard library only". LOCKED-9 is rewritten so that Watchtower never retries.
+- Replaced the OPEN table with the resolutions (§7).
+- Specified these types: `rule`, `rule_id`, `verdict`, `context`, `result`, `rule_status`, `registry`, `registry_options`, `registration`, `observer_registration`, `expected`, `error`, `scheduler`.
+- Removed `skipped`. `disabled` results and recursion rejections are now unrecorded.
+- Dropped `errc::lifetime_conflict`: removal waits or defers, and never rejects.
+- Specified the scheduler (§13) and observers (§16) in full.
+- Added the full concurrency and lifetime model (§17), the build table (§22), the M6 Windows milestone (§23) and future extensions (§25).
+- Removed MSVC from initial CI and added a `-fno-exceptions` build.
+- Compile-checked the `verdict`/`rule` design with GCC 12.2 and Clang under `-Wall -Wextra -Werror`. This led to the rule that every member of a public aggregate has a default member initialiser (§9).
+
+**Choices made while applying the decisions.** These are not covered explicitly by D1–D16 and should be reviewed:
+
+- Batch runs (`run_category`, `run_all` and scheduler calls) omit disabled rules instead of returning `disabled` results.
+- Recursion rejections are returned to the caller but not recorded.
+- The `last_*` times use the steady clock.
+- The scheduler is not thread-safe and has `unschedule`.
+- The default rule severity is `error`.
+- A bool-returning check converts through a `verdict` constructor constrained to exactly `bool`. This is how D1 option C is realised with a plain `std::function<verdict()>`.

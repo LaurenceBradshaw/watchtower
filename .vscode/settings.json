@@ -1,0 +1,24 @@
+{
+    // Presets mode, not kits: CMakePresets.json pins the generator, compilers and vcpkg toolchain.
+    "cmake.useCMakePresets": "always",
+    "cmake.configureOnOpen": true,
+    "cmake.exportCompileCommandsFile": true,
+    "C_Cpp.default.configurationProvider": "ms-vscode.cmake-tools",
+    "C_Cpp.default.compileCommands": "${workspaceFolder}/build/debug/compile_commands.json",
+    // Fallbacks for before CMake Tools has configured (fresh clone, or a failed configure).
+    "C_Cpp.default.compilerPath": "/usr/bin/clang++-18",
+    "C_Cpp.default.cppStandard": "c++20",
+    "C_Cpp.default.includePath": [
+        "${workspaceFolder}/core/include",
+        "${workspaceFolder}/core/src",
+        "${workspaceFolder}/build/debug/vcpkg_installed/x64-linux/include"
+    ],
+    // No unversioned clang-format on this machine; point cpptools at the real binary.
+    "C_Cpp.clang_format_path": "/usr/bin/clang-format-18",
+    "[cpp]": {
+        "editor.defaultFormatter": "ms-vscode.cpptools"
+    },
+    "files.eol": "\n",
+    "editor.formatOnSave": true,
+    "editor.formatOnPaste": true
+}
