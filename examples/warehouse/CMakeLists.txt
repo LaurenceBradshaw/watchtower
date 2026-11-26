@@ -8,7 +8,15 @@ endif()
 
 find_package(Threads REQUIRED)
 
-add_executable(warehouse main.cpp inventory.cpp orders.cpp)
+add_executable(warehouse
+    main.cpp
+    fulfilment.cpp
+    health_monitor.cpp
+    inventory.cpp
+    orders.cpp
+    reconciliation.cpp
+    report.cpp
+)
 target_compile_features(warehouse PRIVATE cxx_std_20)
 target_link_libraries(warehouse PRIVATE watchtower::core Threads::Threads)
 

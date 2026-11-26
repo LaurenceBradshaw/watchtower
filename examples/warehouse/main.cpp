@@ -1,244 +1,128 @@
 // Copyright 2026 Laurence Bradshaw
 
-// A small fulfilment service. Workers ship orders while a monitor thread evaluates every
-// invariant concurrently, the way a health endpoint or watchdog would. See README.md.
+// Drives the warehouse service through one shift: customer orders, a payment provider that
+// slows down and then fails, and a customer return afterwards. See README.md.
+#include "fulfilment.h"
+#include "health_monitor.h"
 #include "inventory.h"
 #include "orders.h"
 #include "payments.h"
+#include "reconciliation.h"
+#include "report.h"
 
 #include <watchtower/registry.h>
 
 #include <atomic>
 #include <chrono>
 #include <cstdio>
-#include <map>
-#include <string>
+#include <stdexcept>
 #include <thread>
-#include <vector>
 
 namespace
 {
 
 using namespace std::chrono_literals;
-using steady = std::chrono::steady_clock;
 
-const char* outcome_text( watchtower::outcome o )
-{
-    switch( o )
-    {
-    case watchtower::outcome::pass:
-        return "pass";
-    case watchtower::outcome::fail:
-        return "FAIL";
-    case watchtower::outcome::error:
-        return "ERROR";
-    case watchtower::outcome::disabled:
-        return "disabled";
-    default:
-        return "unknown"; // the outcome set is open (spec section 10.1)
-    }
-}
-
-const char* severity_text( watchtower::severity s )
-{
-    switch( s )
-    {
-    case watchtower::severity::info:
-        return "info";
-    case watchtower::severity::warning:
-        return "warning";
-    case watchtower::severity::error:
-        return "error";
-    case watchtower::severity::critical:
-        return "critical";
-    default:
-        return "unknown";
-    }
-}
-
-std::string details( const watchtower::result& r )
-{
-    std::string text = r.message;
-    if( !r.context.empty() )
-    {
-        text += " {";
-        for( std::size_t i = 0; i < r.context.size(); ++i )
-        {
-            text += ( i ? ", " : "" ) + r.context[i].first + "=" + watchtower::to_string( r.context[i].second );
-        }
-        text += "}";
-    }
-    if( r.exception )
-    {
-        text += " (threw: " + *r.exception + ")";
-    }
-    return text;
-}
-
-void print( const std::vector<watchtower::result>& results )
-{
-    for( const watchtower::result& r : results )
-    {
-        std::printf(
-            "  %-8s %-8s %-34s %s\n",
-            outcome_text( r.outcome ),
-            severity_text( r.severity ),
-            r.name.c_str(),
-            details( r ).c_str()
-        );
-    }
-}
-
-// Prints only changes of outcome, like an alerting observer would (observers arrive in M4).
-class monitor
+// Simulated provider: the driver decides when it is slow or down.
+class simulated_provider : public warehouse::payment_api
 {
 public:
-    explicit monitor( watchtower::registry& checks )
-        : checks_( checks ),
-          started_( steady::now() ),
-          thread_( [this]( std::stop_token stop ) { watch( stop ); } )
+    enum class mode
     {
+        healthy,
+        slow,
+        down
+    };
+
+    void set( mode m )
+    {
+        mode_ = m;
+    }
+
+    void ping() override
+    {
+        if( mode_ == mode::down )
+        {
+            throw std::runtime_error( "connect: connection refused (payments.internal:443)" );
+        }
+    }
+
+    void charge( int /*order_number*/, int /*amount_cents*/ ) override
+    {
+        ping();
+        if( mode_ == mode::slow )
+        {
+            std::this_thread::sleep_for( 40ms );
+        }
     }
 
 private:
-    void watch( const std::stop_token& stop )
-    {
-        while( !stop.stop_requested() )
-        {
-            for( const watchtower::result& r : checks_.run_all() )
-            {
-                const auto previous = last_.find( r.name );
-                if( previous != last_.end() && previous->second != r.outcome )
-                {
-                    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>( steady::now() - started_ );
-                    std::printf(
-                        "  t+%4lldms  %-34s %s -> %s  %s\n",
-                        static_cast<long long>( ms.count() ),
-                        r.name.c_str(),
-                        outcome_text( previous->second ),
-                        outcome_text( r.outcome ),
-                        details( r ).c_str()
-                    );
-                }
-                last_[r.name] = r.outcome;
-            }
-            std::this_thread::sleep_for( 5ms );
-        }
-    }
-
-    watchtower::registry&                      checks_;
-    steady::time_point                         started_;
-    std::map<std::string, watchtower::outcome> last_;
-    std::jthread                               thread_; // last: stopped and joined before the rest goes
+    std::atomic<mode> mode_ { mode::healthy };
 };
 
-void work( warehouse::order_book& orders, const warehouse::payment_gateway& payments )
+struct catalog_item
 {
-    while( const auto job = orders.take() )
-    {
-        try
-        {
-            payments.charge( job->number );
-        }
-        catch( const std::exception& )
-        {
-            orders.fail( job->number );
-            continue;
-        }
-        orders.complete( job->number );
-    }
-}
+    const char* sku;
+    int         unit_price_cents;
+};
 
-watchtower::verdict books_balance( const warehouse::inventory& stock, const warehouse::order_book& orders )
-{
-    const int reserved = stock.reserved_units();
-    const int open     = orders.open_units();
-    const int shipped  = stock.shipped_units();
-    const int sold     = orders.shipped_units();
-    if( reserved == open && shipped == sold )
-    {
-        return watchtower::verdict::pass();
-    }
-    return watchtower::verdict::fail(
-        "books do not balance",
-        { { "reserved_in_inventory", std::to_string( reserved ) },
-          { "units_in_open_orders", std::to_string( open ) },
-          { "shipped_by_inventory", std::to_string( shipped ) },
-          { "shipped_by_orders", std::to_string( sold ) } }
-    );
-}
-
-watchtower::rule books_rule( const warehouse::inventory& stock, const warehouse::order_book& orders )
-{
-    return {
-        .name        = "audit.books_balance",
-        .category    = "audit",
-        .severity    = watchtower::severity::critical,
-        .description = "Reserved and shipped units agree between inventory and the order book.",
-        .check       = [&stock, &orders] { return books_balance( stock, orders ); },
-        .enabled     = false,
-    };
-}
+constexpr catalog_item catalog[] = { { "widget.red", 1299 }, { "widget.blue", 1299 }, { "gadget", 4999 } };
 
 } // namespace
 
 int main()
 {
-    using health = warehouse::payment_gateway::health;
+    using mode = simulated_provider::mode;
 
-    watchtower::registry       checks( watchtower::registry_options { .wall_now = std::chrono::system_clock::now } );
-    warehouse::inventory       stock( checks );
-    warehouse::payment_gateway payments( checks );
-    warehouse::order_book      orders( checks, stock, 6 );
+    watchtower::registry checks( watchtower::registry_options { .wall_now = std::chrono::system_clock::now } );
 
-    // Spans two components and only means something when the floor is quiet,
-    // so it is registered disabled and enabled after the shift.
-    const watchtower::registration books_check = checks.add( books_rule( stock, orders ) ).value();
+    simulated_provider        provider;
+    warehouse::inventory      stock( checks );
+    warehouse::payment_client payments( checks, provider );
+    warehouse::order_book     orders( checks, stock, 6 );
+    warehouse::reconciliation books( checks, stock, orders );
 
     stock.receive( "widget.red", 60 );
     stock.receive( "widget.blue", 60 );
     stock.receive( "gadget", 30 );
 
     std::printf( "startup:\n" );
-    print( checks.run_all() );
+    warehouse::print( checks.run_all() );
 
-    std::printf( "\nshift (outcome changes seen by the monitor):\n" );
+    std::printf( "\nshift (outcome changes seen by the health monitor):\n" );
     {
-        const monitor             watching( checks );
-        std::vector<std::jthread> workers;
-        for( int i = 0; i < 3; ++i )
-        {
-            workers.emplace_back( [&] { work( orders, payments ); } );
-        }
+        const warehouse::health_monitor monitor( checks, 5ms );
+        warehouse::fulfilment           floor( orders, payments, 3, 25ms );
 
-        const char* skus[] = { "widget.red", "widget.blue", "gadget" };
         for( int i = 0; i < 90; ++i )
         {
-            payments.set_health( i < 30 ? health::up : i < 50 ? health::slow : i < 65 ? health::down : health::up );
-            orders.requeue_stalled( 25ms );
-            static_cast<void>( orders.place( skus[i % 3], 1 + i % 2 ) );
+            provider.set( i < 30 ? mode::healthy : i < 50 ? mode::slow : i < 65 ? mode::down : mode::healthy );
+            const catalog_item& item = catalog[i % 3];
+            static_cast<void>( orders.place( item.sku, 1 + i % 2, item.unit_price_cents ) );
             std::this_thread::sleep_for( 3ms );
         }
-        while( !orders.idle() )
-        {
-            orders.requeue_stalled( 25ms );
-            std::this_thread::sleep_for( 5ms );
-        }
-        orders.close();
-        workers.clear();
+        floor.drain();
 
-        orders.refund( 2 ); // customer service, after the shift
+        orders.accept_return( 2 ); // customer service, after the shift
         std::this_thread::sleep_for( 20ms );
     }
 
+    const warehouse::order_stats shown = orders.stats();
+    std::printf(
+        "\ndashboard: placed %d, shipped %d, failed %d, returned %d\n",
+        shown.placed,
+        shown.shipped,
+        shown.failed,
+        shown.returned
+    );
+
     std::printf( "\nend of shift:\n" );
     const std::vector<watchtower::result> final = checks.run_all();
-    print( final );
+    warehouse::print( final );
 
     std::printf( "\nreconciliation:\n" );
-    static_cast<void>( checks.enable( books_check.id() ) );
-    const std::vector<watchtower::result> audit = checks.run_category( "audit" );
-    print( audit );
+    const std::vector<watchtower::result> audit = books.run();
+    warehouse::print( audit );
 
     int critical = 0;
     for( const auto* results : { &final, &audit } )

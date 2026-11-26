@@ -8,14 +8,15 @@ namespace warehouse
 namespace
 {
 
-watchtower::context describe( const std::string& sku, int on_hand, int reserved, int shipped, int received )
+watchtower::context describe( const std::string& sku, int on_hand, int reserved, int received, int shipped, int returned )
 {
     return {
         { "sku", sku },
         { "on_hand", std::to_string( on_hand ) },
         { "reserved", std::to_string( reserved ) },
+        { "received", std::to_string( received ) },
         { "shipped", std::to_string( shipped ) },
-        { "received", std::to_string( received ) }
+        { "returned", std::to_string( returned ) }
     };
 }
 
@@ -44,7 +45,7 @@ watchtower::rule inventory::conserved_rule()
         .name        = "inventory.stock_conserved",
         .category    = "inventory",
         .severity    = watchtower::severity::critical,
-        .description = "Every unit received is either on the shelf or shipped.",
+        .description = "Every unit on the shelf or shipped was received or returned.",
         .check       = [this] { return stock_conserved(); },
     };
 }
@@ -60,56 +61,48 @@ void inventory::receive( const std::string& sku, int quantity )
 bool inventory::reserve( const std::string& sku, int quantity )
 {
     const std::lock_guard lock( mutex_ );
-    level&                l = levels_[sku];
-    if( l.on_hand - l.reserved < quantity )
+    const auto            found = levels_.find( sku );
+    if( found == levels_.end() || found->second.on_hand - found->second.reserved < quantity )
     {
         return false;
     }
-    l.reserved += quantity;
+    found->second.reserved += quantity;
     return true;
 }
 
 void inventory::release( const std::string& sku, int quantity )
 {
     const std::lock_guard lock( mutex_ );
-    levels_[sku].reserved -= quantity;
+    levels_.at( sku ).reserved -= quantity;
 }
 
 void inventory::ship( const std::string& sku, int quantity )
 {
     const std::lock_guard lock( mutex_ );
-    level&                l = levels_[sku];
+    level&                l = levels_.at( sku );
     l.reserved -= quantity;
     l.on_hand -= quantity;
     l.shipped += quantity;
 }
 
-void inventory::refund( const std::string& sku, int quantity )
+void inventory::restock( const std::string& sku, int quantity )
 {
     const std::lock_guard lock( mutex_ );
-    levels_[sku].on_hand += quantity;
+    levels_.at( sku ).on_hand += quantity;
 }
 
-int inventory::reserved_units() const
+stock_totals inventory::totals() const
 {
     const std::lock_guard lock( mutex_ );
-    int                   total = 0;
+    stock_totals          sum;
     for( const auto& [sku, l] : levels_ )
     {
-        total += l.reserved;
+        sum.on_hand += l.on_hand;
+        sum.reserved += l.reserved;
+        sum.shipped += l.shipped;
+        sum.returned += l.returned;
     }
-    return total;
-}
-
-int inventory::shipped_units() const
-{
-    const std::lock_guard lock( mutex_ );
-    int                   total = 0;
-    for( const auto& [sku, l] : levels_ )
-    {
-        total += l.shipped;
-    }
-    return total;
+    return sum;
 }
 
 watchtower::verdict inventory::levels_valid() const
@@ -120,7 +113,7 @@ watchtower::verdict inventory::levels_valid() const
         if( l.on_hand < 0 || l.reserved < 0 || l.reserved > l.on_hand )
         {
             return watchtower::verdict::fail(
-                "invalid stock level", describe( sku, l.on_hand, l.reserved, l.shipped, l.received )
+                "invalid stock level", describe( sku, l.on_hand, l.reserved, l.received, l.shipped, l.returned )
             );
         }
     }
@@ -132,10 +125,10 @@ watchtower::verdict inventory::stock_conserved() const
     const std::lock_guard lock( mutex_ );
     for( const auto& [sku, l] : levels_ )
     {
-        if( l.on_hand + l.shipped != l.received )
+        if( l.on_hand + l.shipped != l.received + l.returned )
         {
             return watchtower::verdict::fail(
-                "units appeared or vanished", describe( sku, l.on_hand, l.reserved, l.shipped, l.received )
+                "units appeared or vanished", describe( sku, l.on_hand, l.reserved, l.received, l.shipped, l.returned )
             );
         }
     }

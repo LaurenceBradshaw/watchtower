@@ -17,29 +17,46 @@
 namespace warehouse
 {
 
+struct order
+{
+    int         number           = 0;
+    std::string sku              = {};
+    int         quantity         = 0;
+    int         unit_price_cents = 0;
+
+    int amount_cents() const
+    {
+        return quantity * unit_price_cents;
+    }
+};
+
+// What the operations dashboard shows.
+struct order_stats
+{
+    int placed   = 0;
+    int shipped  = 0;
+    int failed   = 0;
+    int returned = 0;
+};
+
 class order_book
 {
 public:
-    struct order
-    {
-        int         number   = 0;
-        std::string sku      = {};
-        int         quantity = 0;
-    };
-
     order_book( watchtower::registry& checks, inventory& stock, std::size_t backlog_limit );
 
-    std::optional<int>   place( const std::string& sku, int quantity ); // empty if out of stock
-    std::optional<order> take();                                        // empty once closed and drained
+    std::optional<int>   place( const std::string& sku, int quantity, int unit_price_cents ); // empty if out of stock
+    std::optional<order> take();                                                              // empty once closed
     void                 complete( int number );
     void                 fail( int number );
-    void                 refund( int number );
-    void                 requeue_stalled( std::chrono::milliseconds timeout );
+    void                 accept_return( int number );
+    void                 redeliver_stalled( std::chrono::milliseconds visibility_timeout );
     void                 close();
 
-    bool idle() const;
-    int  open_units() const;
-    int  shipped_units() const;
+    bool        idle() const;
+    order_stats stats() const;
+    int         open_units() const;
+    int         shipped_units() const;
+    int         returned_units() const;
 
 private:
     enum class status
@@ -48,7 +65,7 @@ private:
         in_progress,
         shipped,
         failed,
-        refunded
+        returned
     };
 
     struct entry
@@ -61,7 +78,8 @@ private:
     watchtower::rule    backlog_rule();
     watchtower::rule    ledger_rule();
     watchtower::verdict backlog_within_limit() const;
-    watchtower::verdict counters_match_ledger() const;
+    watchtower::verdict stats_match_ledger() const;
+    int                 units_in( status a, status b ) const;
 
     inventory&              stock_;
     const std::size_t       backlog_limit_;
@@ -69,10 +87,9 @@ private:
     std::condition_variable work_;
     std::map<int, entry>    ledger_;
     std::deque<int>         queue_;
-    int                     next_number_   = 1;
-    int                     shipped_count_ = 0; // kept incrementally for the dashboard
-    int                     failed_count_  = 0;
-    bool                    closed_        = false;
+    order_stats             stats_; // kept incrementally, so the dashboard never scans the ledger
+    int                     next_number_ = 1;
+    bool                    closed_      = false;
 
     // Declared last, so the rules are removed before the state they read is destroyed.
     watchtower::registration backlog_check_;

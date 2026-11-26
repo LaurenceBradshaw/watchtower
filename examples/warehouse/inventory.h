@@ -10,6 +10,14 @@
 namespace warehouse
 {
 
+struct stock_totals
+{
+    int on_hand  = 0;
+    int reserved = 0;
+    int shipped  = 0;
+    int returned = 0;
+};
+
 class inventory
 {
 public:
@@ -19,10 +27,9 @@ public:
     bool reserve( const std::string& sku, int quantity );
     void release( const std::string& sku, int quantity );
     void ship( const std::string& sku, int quantity );
-    void refund( const std::string& sku, int quantity );
+    void restock( const std::string& sku, int quantity );
 
-    int reserved_units() const;
-    int shipped_units() const;
+    stock_totals totals() const;
 
 private:
     struct level
@@ -31,6 +38,7 @@ private:
         int reserved = 0;
         int received = 0;
         int shipped  = 0;
+        int returned = 0;
     };
 
     watchtower::rule    levels_rule();
@@ -38,8 +46,8 @@ private:
     watchtower::verdict levels_valid() const;
     watchtower::verdict stock_conserved() const;
 
-    mutable std::mutex           mutex_;
-    std::map<std::string, level> levels_;
+    mutable std::mutex                        mutex_;
+    std::map<std::string, level, std::less<>> levels_;
 
     // Declared last, so the rules are removed before the state they read is destroyed.
     watchtower::registration levels_check_;

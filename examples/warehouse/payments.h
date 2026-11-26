@@ -3,72 +3,53 @@
 #pragma once
 #include <watchtower/registry.h>
 
-#include <atomic>
-#include <chrono>
-#include <stdexcept>
-#include <thread>
-
 namespace warehouse
 {
 
-// Stands in for a payment client library: it throws when the service is down.
-class payment_gateway
+// The payment provider's API. Calls throw when the provider fails.
+class payment_api
 {
 public:
-    enum class health
-    {
-        up,
-        slow,
-        down
-    };
+    virtual ~payment_api() = default;
 
-    explicit payment_gateway( watchtower::registry& checks )
-        : reachable_check_ { checks.add( reachable_rule() ).value() }
+    virtual void ping()                                       = 0;
+    virtual void charge( int order_number, int amount_cents ) = 0;
+};
+
+class payment_client
+{
+public:
+    payment_client( watchtower::registry& checks, payment_api& api )
+        : api_( api ),
+          reachable_check_ { checks.add( reachable_rule() ).value() }
     {
     }
 
-    void set_health( health h )
+    void charge( int order_number, int amount_cents )
     {
-        health_ = h;
-    }
-
-    void ping() const
-    {
-        if( health_ == health::down )
-        {
-            throw std::runtime_error( "connect: connection refused (payments.internal:443)" );
-        }
-    }
-
-    void charge( int /*order*/ ) const
-    {
-        ping();
-        if( health_ == health::slow )
-        {
-            std::this_thread::sleep_for( std::chrono::milliseconds( 40 ) );
-        }
+        api_.charge( order_number, amount_cents );
     }
 
 private:
     watchtower::rule reachable_rule()
     {
         return {
-            .name        = "payments.gateway_reachable",
+            .name        = "payments.provider_reachable",
             .category    = "payments",
             .severity    = watchtower::severity::error,
-            .description = "The payment gateway answers a ping.",
+            .description = "The payment provider answers a ping.",
             .check       = [this] { return answers_ping(); },
         };
     }
 
-    // Lets the exception escape: Watchtower records it as an error with its what().
-    bool answers_ping() const
+    // Lets the provider's exception escape: Watchtower records it as an error with its what().
+    bool answers_ping()
     {
-        ping();
+        api_.ping();
         return true;
     }
 
-    std::atomic<health> health_ { health::up };
+    payment_api& api_;
 
     watchtower::registration reachable_check_; // last: removed before the members it reads
 };

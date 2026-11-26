@@ -29,15 +29,15 @@ watchtower::rule order_book::backlog_rule()
 watchtower::rule order_book::ledger_rule()
 {
     return {
-        .name        = "orders.counters_match_ledger",
+        .name        = "orders.stats_match_ledger",
         .category    = "orders",
         .severity    = watchtower::severity::error,
-        .description = "The dashboard counters agree with the order ledger.",
-        .check       = [this] { return counters_match_ledger(); },
+        .description = "The dashboard statistics agree with the order ledger.",
+        .check       = [this] { return stats_match_ledger(); },
     };
 }
 
-std::optional<int> order_book::place( const std::string& sku, int quantity )
+std::optional<int> order_book::place( const std::string& sku, int quantity, int unit_price_cents )
 {
     if( !stock_.reserve( sku, quantity ) )
     {
@@ -46,13 +46,14 @@ std::optional<int> order_book::place( const std::string& sku, int quantity )
 
     const std::lock_guard lock( mutex_ );
     const int             number = next_number_++;
-    ledger_.emplace( number, entry { .details = { number, sku, quantity } } );
+    ledger_.emplace( number, entry { .details = { number, sku, quantity, unit_price_cents } } );
     queue_.push_back( number );
+    ++stats_.placed;
     work_.notify_one();
     return number;
 }
 
-std::optional<order_book::order> order_book::take()
+std::optional<order> order_book::take()
 {
     std::unique_lock lock( mutex_ );
     work_.wait( lock, [this] { return closed_ || !queue_.empty(); } );
@@ -75,7 +76,7 @@ void order_book::complete( int number )
         const std::lock_guard lock( mutex_ );
         entry&                e = ledger_.at( number );
         e.state                 = status::shipped;
-        ++shipped_count_;
+        ++stats_.shipped;
         details = e.details;
     }
     stock_.ship( details.sku, details.quantity );
@@ -85,30 +86,34 @@ void order_book::fail( int number )
 {
     const std::lock_guard lock( mutex_ );
     ledger_.at( number ).state = status::failed;
-    ++failed_count_;
+    ++stats_.failed;
 }
 
-void order_book::refund( int number )
+void order_book::accept_return( int number )
 {
     order details;
     {
         const std::lock_guard lock( mutex_ );
         entry&                e = ledger_.at( number );
-        e.state                 = status::refunded;
-        --shipped_count_;
+        if( e.state != status::shipped )
+        {
+            return;
+        }
+        e.state = status::returned;
+        ++stats_.returned;
         details = e.details;
     }
-    stock_.refund( details.sku, details.quantity );
+    stock_.restock( details.sku, details.quantity );
 }
 
-// At-least-once delivery: an order a worker has held too long goes back on the queue.
-void order_book::requeue_stalled( std::chrono::milliseconds timeout )
+// A worker that holds an order past its visibility timeout is presumed dead.
+void order_book::redeliver_stalled( std::chrono::milliseconds visibility_timeout )
 {
     const auto            now = std::chrono::steady_clock::now();
     const std::lock_guard lock( mutex_ );
     for( auto& [number, e] : ledger_ )
     {
-        if( e.state == status::in_progress && now - e.taken > timeout )
+        if( e.state == status::in_progress && now - e.taken > visibility_timeout )
         {
             e.state = status::pending;
             queue_.push_back( number );
@@ -126,34 +131,37 @@ void order_book::close()
 
 bool order_book::idle() const
 {
+    return units_in( status::pending, status::in_progress ) == 0;
+}
+
+order_stats order_book::stats() const
+{
     const std::lock_guard lock( mutex_ );
-    return std::ranges::none_of(
-        ledger_,
-        []( const auto& item ) { return item.second.state == status::pending || item.second.state == status::in_progress; }
-    );
+    return stats_;
 }
 
 int order_book::open_units() const
 {
-    const std::lock_guard lock( mutex_ );
-    int                   units = 0;
-    for( const auto& [number, e] : ledger_ )
-    {
-        if( e.state == status::pending || e.state == status::in_progress )
-        {
-            units += e.details.quantity;
-        }
-    }
-    return units;
+    return units_in( status::pending, status::in_progress );
 }
 
 int order_book::shipped_units() const
+{
+    return units_in( status::shipped, status::returned );
+}
+
+int order_book::returned_units() const
+{
+    return units_in( status::returned, status::returned );
+}
+
+int order_book::units_in( status a, status b ) const
 {
     const std::lock_guard lock( mutex_ );
     int                   units = 0;
     for( const auto& [number, e] : ledger_ )
     {
-        if( e.state == status::shipped )
+        if( e.state == a || e.state == b )
         {
             units += e.details.quantity;
         }
@@ -174,21 +182,23 @@ watchtower::verdict order_book::backlog_within_limit() const
     return watchtower::verdict::pass();
 }
 
-watchtower::verdict order_book::counters_match_ledger() const
+watchtower::verdict order_book::stats_match_ledger() const
 {
     const std::lock_guard lock( mutex_ );
     const auto            count = [this]( status s ) {
         return static_cast<int>( std::ranges::count_if( ledger_, [s]( const auto& item ) { return item.second.state == s; } ) );
     };
-    const int shipped = count( status::shipped );
-    const int failed  = count( status::failed );
-    if( shipped != shipped_count_ || failed != failed_count_ )
+    const int returned = count( status::returned );
+    const int shipped  = count( status::shipped ) + returned;
+    const int failed   = count( status::failed );
+    const int placed   = static_cast<int>( ledger_.size() );
+    if( stats_.placed != placed || stats_.shipped != shipped || stats_.failed != failed || stats_.returned != returned )
     {
         return watchtower::verdict::fail(
-            "dashboard counters drifted from the ledger",
-            { { "shipped_counter", std::to_string( shipped_count_ ) },
+            "dashboard statistics drifted from the ledger",
+            { { "shipped_shown", std::to_string( stats_.shipped ) },
               { "shipped_in_ledger", std::to_string( shipped ) },
-              { "failed_counter", std::to_string( failed_count_ ) },
+              { "failed_shown", std::to_string( stats_.failed ) },
               { "failed_in_ledger", std::to_string( failed ) } }
         );
     }
