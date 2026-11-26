@@ -733,6 +733,7 @@ watchtower/
 ├── .clang-tidy          lint configuration (D17)
 ├── .githooks/pre-commit  the CI gate (D17)
 ├── docs/                 this specification and the prior-art audit
+├── examples/             example applications, built when Watchtower is the top-level project
 └── core/                 watchtower::core
     ├── CMakeLists.txt
     ├── include/watchtower/   public headers

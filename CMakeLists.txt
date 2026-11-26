@@ -49,3 +49,7 @@ if(WATCHTOWER_TESTS)
 endif()
 
 add_subdirectory(core)
+
+if(PROJECT_IS_TOP_LEVEL)
+    add_subdirectory(examples)
+endif()
