@@ -1,0 +1,6 @@
+# Applied to core/src and the public headers; tests are not linted.
+# enum-size: enum widths are API, and outcome must stay open to new values.
+# easily-swappable-parameters: only fires on the private rule_id constructor.
+Checks: '-*,bugprone-*,performance-*,concurrency-*,-performance-enum-size,-bugprone-easily-swappable-parameters'
+WarningsAsErrors: '*'
+HeaderFilterRegex: 'core/include/watchtower/.*'

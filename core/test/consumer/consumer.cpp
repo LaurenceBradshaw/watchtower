@@ -1,0 +1,59 @@
+// Copyright 2026 Laurence Bradshaw
+
+// Compiled as user code: every public header, aggregates built with designated initialisers.
+#include <watchtower/expected.h>
+#include <watchtower/outcome.h>
+#include <watchtower/registry.h>
+#include <watchtower/result.h>
+#include <watchtower/rule.h>
+#include <watchtower/verdict.h>
+
+#include <chrono>
+#include <functional>
+#include <utility>
+
+namespace
+{
+
+[[maybe_unused]] void use_public_api()
+{
+    watchtower::registry reg( watchtower::registry_options { .steady_now = [] { return std::chrono::steady_clock::now(); } } );
+    watchtower::registry plain;
+
+    auto added = reg.add( { .name = "net.limit", .check = [] { return true; } } );
+    if( !added )
+    {
+        return;
+    }
+    watchtower::registration handle = std::move( added ).value();
+
+    auto full = plain.add( {
+        .name        = "net.full",
+        .category    = "net",
+        .severity    = watchtower::severity::warning,
+        .description = "every member",
+        .check       = [] { return watchtower::verdict::fail( "bad", { { "k", "v" } } ); },
+        .diagnose    = [] { return std::string( "state" ); },
+        .enabled     = false,
+    } );
+    if( full )
+    {
+        static_cast<void>( std::move( full ).value().release() );
+    }
+
+    const watchtower::result r { .name = "x", .outcome = watchtower::outcome::pass };
+    static_cast<void>( r );
+
+    if( const auto ran = reg.run( handle.id() ); ran.has_value() && ran->outcome == watchtower::outcome::fail )
+    {
+        static_cast<void>( watchtower::to_string( ran->message ) );
+    }
+    static_cast<void>( reg.run_category( "net" ) );
+    static_cast<void>( reg.run_all() );
+    static_cast<void>( reg.find( "net.limit" ) );
+    static_cast<void>( reg.disable( handle.id() ) );
+    static_cast<void>( reg.enable( handle.id() ) );
+    static_cast<void>( std::hash<watchtower::rule_id> {}( handle.id() ) );
+}
+
+} // namespace

@@ -1,12 +1,12 @@
 # Watchtower — Runtime Invariant Registry and Diagnostics Specification
 
 **Document status:** Ready for implementation (M0)  
-**Version:** 0.5  
+**Version:** 0.6  
 **Intended audience:** Library maintainers, implementers, reviewers, and prospective contributors  
 **Language baseline:** C++20  
 **Namespace:** `watchtower`  
 **Working repository name:** `watchtower`  
-**Decision record:** [Appendix A](#appendix-a--decision-record) (D1–D16 and the naming decision, made 2026-11-25)  
+**Decision record:** [Appendix A](#appendix-a--decision-record) (D1–D16 and the naming decision, made 2026-11-25; D17 and D18 made 2026-11-26)  
 **Prior-art audit:** [watchtower-prior-art.md](watchtower-prior-art.md)
 
 Conventions: when capitalised, MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as defined in RFC 2119. Code blocks show the shape of the API and its semantics. Exact headers, `noexcept` specifiers and overload sets are implementation details unless the text says otherwise.
@@ -182,7 +182,7 @@ struct rule {
 - **Construction.** `rule` is an aggregate. Documentation and examples MUST construct it with designated initialisers. Positional aggregate initialisation is not supported, so that members can be added later (§25).
 - **Default member initialisers.** Every member of a public aggregate (`rule`, `registry_options`) MUST have one, even if it is just `{}`. Otherwise GCC's `-Wmissing-field-initializers` (enabled by `-Wextra`) warns whenever a designated initialiser omits that member, which breaks user builds that use `-Werror`. This was verified with GCC 12.2.
 
-`rule_id` is an opaque value made of an index and a generation counter. It is cheap to copy, equality-comparable and hashable. After a rule is removed, every operation on its ID returns `errc::unknown_rule`, even if a new rule later reuses the same index.
+`rule_id` is an opaque value made of an index and a generation counter. It is cheap to copy, equality-comparable and hashable. After a rule is removed, every operation on its ID returns `errc::unknown_rule`, even if a new rule later reuses the same index. An ID is meaningful only to the registry that issued it. Passing it to another registry is a caller error that is not detected: it returns `unknown_rule` or names an unrelated rule.
 
 ## 10. Results
 
@@ -218,8 +218,8 @@ struct verdict {
     template <std::same_as<bool> B> verdict(B passed);              // implicit, from exactly bool
 
     static verdict pass();
-    static verdict fail (std::string message = {}, watchtower::context context = {});
-    static verdict error(std::string message = {}, watchtower::context context = {});
+    static verdict fail (std::string message = {}, watchtower::context ctx = {});
+    static verdict error(std::string message = {}, watchtower::context ctx = {});
 };
 ```
 
@@ -594,9 +594,12 @@ public:
 
 - After the call starts, no new evaluation of the rule starts. New requests return `errc::unknown_rule`.
 - If the rule is being evaluated on **other** threads, `remove` blocks until those evaluations finish, including their observers. It waits without holding the registry mutex. Once it returns, the rule's callbacks are guaranteed not to be running on another thread, which is what an object needs before it is destroyed.
-- If the **calling** thread is itself evaluating the rule (e.g. a check or observer removes its own rule), removal is deferred until that evaluation completes, and `remove` returns immediately. It never deadlocks on itself.
+- If the **calling** thread is itself evaluating the rule (e.g. a check or observer removes its own rule), removal is deferred until that evaluation completes, and `remove` returns immediately. It never deadlocks on itself. This holds even if other threads are evaluating the rule too, so in that case the guarantee in the previous point does not apply: those evaluations may still be running when `remove` returns.
+- When `remove` waits, the rule's definition, including everything its callbacks captured, is destroyed before `remove` returns, on the calling thread. When removal is deferred, the definition is destroyed when the last evaluation ends, on the thread that ran it.
 - Removing an already-removed rule returns `errc::unknown_rule`. `~registration` ignores that error.
-- **Caveat (documented, as for `std::jthread::join`):** a thread that calls `remove` while holding a lock that the rule's callback needs on another thread will deadlock.
+- **Caveats (documented, as for `std::jthread::join`):**
+  - A thread that calls `remove` while holding a lock that the rule's callback needs on another thread will deadlock.
+  - Two callbacks on different threads that each remove the other's rule while both are running will deadlock, since each `remove` waits for the other evaluation to finish.
 
 Lifetime rules:
 
@@ -727,12 +730,17 @@ watchtower/
 ├── CMakePresets.json     Linux presets: debug, asan, tsan, no-exceptions, gcc, release
 ├── vcpkg.json            test-only dependencies, behind the `tests` feature
 ├── .clang-format
+├── .clang-tidy          lint configuration (D17)
+├── .githooks/pre-commit  the CI gate (D17)
 ├── docs/                 this specification and the prior-art audit
 └── core/                 watchtower::core
     ├── CMakeLists.txt
     ├── include/watchtower/   public headers
     ├── src/                  sources and private headers
+    ├── bench/                performance baseline (D17)
     └── test/                 public-API tests and the test main
+        ├── consumer/         public headers compiled as user code (D17)
+        └── diagnostics/      expected compiler diagnostics (D17)
 ```
 
 - `scheduler/` is added in M3 with the same shape.
@@ -756,9 +764,10 @@ Warnings, sanitizer flags and the exception setting apply to Watchtower's own ta
   - Core types: `outcome`, `severity`, `verdict`, `context`, `rule`, `rule_id`, `result`, `expected`/`error`.
   - Registry operations: `add`, `find`, `enable`, `disable` and `remove`, with `registration` and the §17.3 removal policy.
   - Evaluation: synchronous `run`, `run_category` and `run_all`; exception conversion; re-entrancy detection; the §17 locking model.
+  - Injectable clocks: `registry_options::steady_now` and `wall_now`, so that durations and timestamps can be tested. The other `registry_options` members arrive with the milestones that use them.
   - Project: CMake project, doctest, and the CI configurations from §20.
 - **M1 — Results and state.** Diagnose callbacks, aggregates and `snapshot`, history, and the text reporter.
-- **M2 — Configuration.** History capacity and retention, injectable clocks, `clear` and `clear_all`.
+- **M2 — Configuration.** History capacity and retention, `clear` and `clear_all`. (Injectable clocks moved to M0.)
 - **M3 — Scheduler.** The `watchtower::scheduler` target: signals, ticks, periods and sampling.
 - **M4 — Observers.** `add_observer`, `observer_registration`, and observer error handling.
 - **M5 — Integrations and hardening.** Optional output targets (e.g. JSON), observer integration examples, packaging, and performance work against the M0 baseline.
@@ -1150,18 +1159,62 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
 - **Outcome.** Public names follow standard-library style: lower-case `snake_case` for types, functions, enumerators, concepts and aliases. Template parameters follow standard-library practice. Macros are `WATCHTOWER_`-prefixed upper case. Formatting uses the owner's `.clang-format`.
 - **Why.** Watchtower code should read like standard-library code.
 
-### Choices made while applying the decisions (open to review)
+### D17 — M0 quality-assurance measures and CI
 
-These were not covered explicitly by D1–D16:
+*Decided 2026-11-26 (§26.10, "Before M0" and "End of M0" rows).*
 
-- Batch runs omit disabled rules.
-- Recursion rejections are returned to the caller but not recorded.
-- The `last_*` times use the steady clock.
-- The scheduler is not thread-safe, and has `unschedule`.
-- The default severity is `error`.
-- `errc::lifetime_conflict` was dropped.
+- **Adopted.**
+  - **Warning set (§26.4).** The full list, with `-Werror` in the test, consumer-check and release builds. On GCC, also `-Wuseless-cast -Wduplicated-cond -Wduplicated-branches -Wlogical-op`.
+  - **clang-tidy (§26.4).** `bugprone-*`, `performance-*` and `concurrency-*` on `core/src` and the public headers, as errors. `performance-enum-size` is off, because enum widths are API and `outcome` must stay open. `bugprone-easily-swappable-parameters` is off: it fires only on the private `rule_id` constructor. Tests are not linted.
+  - **Formatting check (§26.4)** with the project `.clang-format`.
+  - **Consumer-header check (§26.4).** `core/test/consumer/consumer.cpp` includes every public header and builds `rule`, `registry_options` and `result` with designated initialisers. It is compiled under the warning set with `-Werror`, as C++20 and as C++23.
+  - **Traceability (§26.1), light form.** Test names start with the spec section. There is no maintained table: at each milestone exit every MUST is checked against the tests.
+  - **Negative compile tests (§26.2).** `core/test/diagnostics/` checks that discarding `expected<T>`, `expected<void>` or `registration` warns. `static_assert`s reject checks returning `int` or a pointer, and copying a `registry` or `registration`.
+  - **Coverage baseline (§26.5), no floor.** Measured with llvm-cov at the end of M0: 96.1% of lines and 94.1% of branches in core. The remaining gaps are mostly unreachable in practice, such as the generation wrap after 2^32 removals.
+  - **Benchmark baseline (§26.7).** `core/bench/bench.cpp`, built when Watchtower is the top-level project and measured from the release preset. It uses no dependency. The M0 baseline, from clang-18 RelWithDebInfo under WSL2:
+
+    | Case | ns per op |
+    |---|---|
+    | `run`, trivial check | 66 |
+    | `run`, 4 threads on one rule | 185 |
+    | `run_all`, 10 rules, per rule | 84 |
+    | `run_all`, 10,000 rules, per rule | 90 |
+    | `run_all`, 10,000 disabled rules, per rule | 0.7 |
+
+    These were taken after the M0 exit review. Before it, `run_all` did not reserve its vectors and cost 475 ns per rule at 10,000 rules. The 4-thread case rose from 165 ns when the evaluation's reference to the definition began to be released under the lock (§17.3).
+
+  - **API review (§26.8)** of the M0 API, done as part of the M0 exit review.
+- **Deferred.**
+  - **Model-based harness (§26.2)** to M1, when history and aggregates make the state large enough to need a model.
+  - **Forced-interleaving hooks (§26.3)** to M4, when observers lengthen the in-flight window. Until then, one ordering is guarded only by review: the in-flight count must be incremented in the same locked section as step 2.
+  - **libc++ job and other build-matrix axes (§26.6)** to M5.
+- **Not adopted.** A TLA+ model of §17.3: the protocol is small and is covered by TSan and stress tests. Formal mutation testing with Mull: each stage's tests were instead checked against planted bugs while M0 was written.
+- **CI.** There is no CI host yet. `.githooks/pre-commit`, enabled with `git config core.hooksPath .githooks`, runs the formatting check, builds and tests the debug, asan, tsan, no-exceptions and gcc presets, builds release with `-Werror`, and runs clang-tidy. A hosted workflow can call the same script once a remote exists.
+- **Deviation from §20.** GCC's AddressSanitizer does not run under WSL2, so ASan, UBSan and TSan run with Clang only. GCC builds and runs the suite without sanitizers.
+
+### D18 — Choices made while applying the decisions
+
+*Reviewed and accepted on 2026-11-26. These were not covered explicitly by D1–D16.*
+
+- **Batch runs omit disabled rules.** This matches D4, where disabled results are not recorded, and keeps batches over mostly disabled registries cheap. `snapshot()` (M1) shows which rules are disabled.
+- **Recursion rejections are returned to the caller but not recorded.** Recording would count a non-evaluation as an evaluation, and would notify observers of rejections. A separate `recursion_rejections` counter was considered and rejected for now.
+- **The `last_*` times use the steady clock.** Staleness needs a clock that never jumps and must work without a wall clock. Wall-clock times are available from `started_at` in history. Optional wall-clock variants could be added later without breaking anything.
+- **The scheduler is not thread-safe, and has `unschedule`.** It is driven from one loop, so a lock would cost every call and protect nothing. Thread-safety can be added later compatibly, but could not be removed. `unschedule` stops a periodic rule without removing it from the registry. To be looked at again when M3 starts.
+- **The default severity is `error`.** An unclassified rule is treated as a real problem, not understated.
+- **`errc::lifetime_conflict` was dropped.** Removal waits or defers and never rejects. A rejecting `remove` would push retry loops onto callers, and `~registration` could not report the error.
+- **A `remove` on a thread that is evaluating the rule returns immediately, even when other threads are evaluating it too (§17.3).** Waiting for the others would deadlock whenever one of them waits on this thread.
+- **A `rule_id` passed to a registry that did not issue it is not detected (§9).** A registry tag would make every ID bigger and every lookup slower to catch a rare bug, and a debug-only check would make debug and release layouts differ.
 
 ---
+
+## Changes in 0.6
+
+- Injectable clocks (`steady_now`, `wall_now`) moved from M2 to M0 (§23).
+- The `context` parameter of `verdict::fail` and `verdict::error` is named `ctx` (§10.2).
+- Added D17, the M0 quality-assurance measures and CI, and the new files in §22.1.
+- §17.3: a deferred `remove` returns immediately even when other threads also evaluate the rule. When `remove` waits, the definition is destroyed before it returns. Mutual removal by two running callbacks is a documented deadlock.
+- §9: a `rule_id` is meaningful only to the registry that issued it.
+- The "choices made while applying the decisions" were reviewed and accepted as D18.
 
 ## Changes in 0.5
 

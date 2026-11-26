@@ -1,9 +1,144 @@
 // Copyright 2026 Laurence Bradshaw
 
 #pragma once
-
-// watchtower::registry and its supporting types (docs/watchtower.md §9-§11, §17). Implemented in M0.
+#include <watchtower/expected.h>
+#include <watchtower/result.h>
+#include <watchtower/rule.h>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 namespace watchtower
 {
-}
+
+class registry;
+
+class [[nodiscard]] registration
+{
+public:
+    registration( registration&& other ) noexcept
+        : owner_( std::exchange( other.owner_, nullptr ) ),
+          id_( other.id_ )
+    {
+    }
+
+    registration& operator=( registration&& other ) noexcept
+    {
+        if( this != &other )
+        {
+            drop();
+            owner_ = std::exchange( other.owner_, nullptr );
+            id_    = other.id_;
+        }
+        return *this;
+    }
+
+    registration( const registration& )            = delete;
+    registration& operator=( const registration& ) = delete;
+
+    ~registration()
+    {
+        drop();
+    }
+
+    [[nodiscard]] rule_id id() const noexcept
+    {
+        return id_;
+    }
+
+    rule_id release() noexcept;
+
+private:
+    registration( registry& owner, rule_id id )
+        : owner_( &owner ),
+          id_( id )
+    {
+    }
+
+    void drop() noexcept;
+
+    friend class registry;
+
+    registry* owner_ = nullptr;
+    rule_id   id_ {};
+};
+
+struct registry_options
+{
+    std::function<std::chrono::steady_clock::time_point()> steady_now {};
+    std::function<std::chrono::system_clock::time_point()> wall_now {};
+};
+
+class registry
+{
+public:
+    explicit registry( registry_options options = {} )
+        : options_( std::move( options ) )
+    {
+    }
+
+    registry( const registry& )            = delete;
+    registry& operator=( const registry& ) = delete;
+    registry( registry&& )                 = delete;
+    registry& operator=( registry&& )      = delete;
+    ~registry();
+
+    expected<registration>               add( rule definition );
+    [[nodiscard]] std::optional<rule_id> find( std::string_view name ) const;
+    expected<void>                       enable( rule_id id );
+    expected<void>                       disable( rule_id id );
+    expected<void>                       remove( rule_id id );
+
+    expected<result>    run( rule_id id );
+    std::vector<result> run_category( std::string_view category );
+    std::vector<result> run_all();
+
+private:
+    struct entry
+    {
+        rule        definition_;
+        std::size_t in_flight_ = 0; // guarded by mutex_
+    };
+
+    struct slot
+    {
+        std::uint32_t          generation_ = 1;
+        std::shared_ptr<entry> entry_;
+    };
+
+    entry*                                               resolve( rule_id id );
+    bool                                                 unlink_and_wait( rule_id id ) noexcept;
+    static error                                         unknown( std::string_view operation, rule_id id );
+    std::chrono::steady_clock::time_point                steady_now() const;
+    std::optional<std::chrono::system_clock::time_point> wall_now() const;
+
+    template <typename Predicate>
+    std::vector<result> run_matching( Predicate matches );
+
+    friend class registration;
+
+    mutable std::mutex      mutex_;
+    std::condition_variable idle_; // notified when an evaluation ends
+
+    std::vector<slot>                                 slots_;
+    std::vector<std::uint32_t>                        free_slots_;
+    std::map<std::string, std::uint32_t, std::less<>> names_;
+    std::vector<std::uint32_t>                        order_;
+    std::atomic<std::size_t>                          live_handles_ { 0 };
+    registry_options                                  options_;
+
+    std::uint64_t sequence_counter_ = 0;
+};
+
+} // namespace watchtower

@@ -1,0 +1,139 @@
+// Copyright 2026 Laurence Bradshaw
+
+#include <watchtower/outcome.h>
+#include <watchtower/verdict.h>
+
+#include <doctest/doctest.h>
+
+#include <cstddef>
+#include <string>
+#include <type_traits>
+
+namespace
+{
+
+using watchtower::context;
+using watchtower::context_value;
+using watchtower::outcome;
+using watchtower::severity;
+using watchtower::verdict;
+
+} // namespace
+
+TEST_CASE( "10.1 outcome and severity have distinct enumerators" )
+{
+    const outcome outcomes[] = { outcome::pass, outcome::fail, outcome::error, outcome::disabled };
+    for( std::size_t i = 0; i < std::size( outcomes ); ++i )
+    {
+        for( std::size_t j = i + 1; j < std::size( outcomes ); ++j )
+        {
+            CHECK( outcomes[i] != outcomes[j] );
+        }
+    }
+
+    const severity severities[] = { severity::info, severity::warning, severity::error, severity::critical };
+    for( std::size_t i = 0; i < std::size( severities ); ++i )
+    {
+        for( std::size_t j = i + 1; j < std::size( severities ); ++j )
+        {
+            CHECK( severities[i] != severities[j] );
+        }
+    }
+}
+
+TEST_CASE( "10.2 a default-constructed verdict is an error, so a forgotten verdict never passes" )
+{
+    const verdict unset;
+
+    CHECK( unset.outcome == outcome::error );
+    CHECK( unset.message == "no verdict set" );
+    CHECK( unset.context.empty() );
+}
+
+TEST_CASE( "10.2 a bool converts implicitly to pass or fail" )
+{
+    const verdict passed = true;
+    CHECK( passed.outcome == outcome::pass );
+    CHECK( passed.message.empty() );
+    CHECK( passed.context.empty() );
+
+    const verdict failed = false;
+    CHECK( failed.outcome == outcome::fail );
+    CHECK( failed.message.empty() );
+
+    const int     active   = 3;
+    const int     expected = 3;
+    const verdict compared = active == expected;
+    CHECK( compared.outcome == outcome::pass );
+}
+
+TEST_CASE( "10.2 only exactly bool converts, so a check returning a number or pointer does not compile" )
+{
+    static_assert( std::is_convertible_v<bool, verdict> );
+
+    static_assert( !std::is_convertible_v<int, verdict> );
+    static_assert( !std::is_convertible_v<unsigned, verdict> );
+    static_assert( !std::is_convertible_v<std::size_t, verdict> );
+    static_assert( !std::is_convertible_v<double, verdict> );
+    static_assert( !std::is_convertible_v<int*, verdict> );
+    static_assert( !std::is_convertible_v<const char*, verdict> );
+    static_assert( !std::is_convertible_v<std::nullptr_t, verdict> );
+
+    static_assert( !std::is_constructible_v<verdict, int> );
+    static_assert( !std::is_constructible_v<verdict, std::size_t> );
+}
+
+TEST_CASE( "10.2 verdict::pass, fail and error set the outcome, message and context" )
+{
+    const verdict passed = verdict::pass();
+    CHECK( passed.outcome == outcome::pass );
+    CHECK( passed.message.empty() );
+    CHECK( passed.context.empty() );
+
+    const verdict failed_bare = verdict::fail();
+    CHECK( failed_bare.outcome == outcome::fail );
+    CHECK( failed_bare.message.empty() );
+    CHECK( failed_bare.context.empty() );
+
+    const verdict failed = verdict::fail( "over limit", { { "active", "9" }, { "limit", "8" } } );
+    CHECK( failed.outcome == outcome::fail );
+    CHECK( failed.message == "over limit" );
+    REQUIRE( failed.context.size() == 2 );
+    CHECK( failed.context[0].first == "active" );
+    CHECK( failed.context[0].second == "9" );
+    CHECK( failed.context[1].first == "limit" );
+    CHECK( failed.context[1].second == "8" );
+
+    const verdict errored = verdict::error( "state unavailable", { { "subsystem", "cache" } } );
+    CHECK( errored.outcome == outcome::error );
+    CHECK( errored.message == "state unavailable" );
+    REQUIRE( errored.context.size() == 1 );
+    CHECK( errored.context[0].first == "subsystem" );
+
+    const verdict errored_bare = verdict::error();
+    CHECK( errored_bare.outcome == outcome::error );
+    CHECK( errored_bare.message.empty() );
+}
+
+TEST_CASE( "10.2 context keeps insertion order and duplicate keys" )
+{
+    const context pairs = { { "b", "1" }, { "a", "2" }, { "b", "3" } };
+    const verdict v     = verdict::fail( "x", pairs );
+
+    REQUIRE( v.context.size() == 3 );
+    CHECK( v.context[0].first == "b" );
+    CHECK( v.context[0].second == "1" );
+    CHECK( v.context[1].first == "a" );
+    CHECK( v.context[1].second == "2" );
+    CHECK( v.context[2].first == "b" );
+    CHECK( v.context[2].second == "3" );
+}
+
+TEST_CASE( "10.2 to_string reads a context value" )
+{
+    const context_value value = "42";
+    CHECK( watchtower::to_string( value ) == "42" );
+
+    const verdict v = verdict::fail( "x", { { "count", "7" } } );
+    CHECK( watchtower::to_string( v.context[0].second ) == "7" );
+}

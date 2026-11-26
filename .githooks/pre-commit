@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+#
+# Pre-commit gate (spec section 20). Enable once with: git config core.hooksPath .githooks
+# Runs standalone too: ./.githooks/pre-commit. Bypass one commit with: git commit --no-verify
+# Checks the working tree, not the staged snapshot.
+
+set -uo pipefail
+cd "$( dirname "$0" )/.." || exit 1
+
+if [ -t 1 ]; then
+    red=$'\033[31m'; green=$'\033[32m'; dim=$'\033[2m'; reset=$'\033[0m'
+else
+    red=''; green=''; dim=''; reset=''
+fi
+
+changed="$( { git diff --name-only --no-renames HEAD 2>/dev/null; git ls-files --others --exclude-standard; } )"
+if [ -n "$changed" ] && ! grep -qv '\.md$' <<< "$changed"; then
+    echo "  ${green}only Markdown changed; checks skipped${reset}"
+    exit 0
+fi
+
+log="$( mktemp )"
+trap 'rm -f "$log"' EXIT
+failed=0
+
+# $1 label, rest: command. Output is shown only on failure.
+step()
+{
+    local label="$1"; shift
+    local start=$SECONDS
+    if "$@" > "$log" 2>&1; then
+        printf '  %spass%s  %-34s %s(%ss)%s\n' "$green" "$reset" "$label" "$dim" "$(( SECONDS - start ))" "$reset"
+    else
+        printf '  %sFAIL%s  %s\n' "$red" "$reset" "$label"
+        tail -40 "$log" | sed 's/^/        /'
+        failed=1
+    fi
+}
+
+presets=( debug asan tsan no-exceptions gcc )
+
+for preset in "${presets[@]}" release; do
+    if [ ! -d "build/$preset" ]; then
+        printf '  %sconfiguring %s...%s\n' "$dim" "$preset" "$reset"
+        step "configure $preset" cmake --preset "$preset"
+    fi
+done
+
+# A check that reads no files must fail, not pass silently.
+format_check()
+{
+    mapfile -t files < <( git ls-files --cached --others --exclude-standard -- '*.cpp' '*.h' )
+    [ "${#files[@]}" -gt 0 ] || { echo "no sources found"; return 1; }
+    echo "${#files[@]} files"
+    clang-format-18 --dry-run --Werror "${files[@]}"
+}
+
+build_and_test()
+{
+    cmake --build --preset "$1" && ctest --preset "$1"
+}
+
+step "clang-format" format_check
+for preset in "${presets[@]}"; do
+    step "build and test $preset" build_and_test "$preset"
+done
+step "build release (-Werror)" cmake --build --preset release
+step "clang-tidy core/src" run-clang-tidy-18 -p build/debug -quiet 'core/src/'
+
+if [ "$failed" -ne 0 ]; then
+    echo "  ${red}checks failed; commit aborted${reset}"
+    exit 1
+fi
