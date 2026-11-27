@@ -772,7 +772,7 @@ MSVC and Windows CI are added in M6 (§23). Further quality-assurance measures t
 | Dependencies | Core: the C++ standard library only (LOCKED-3). Tests: doctest, through the vcpkg manifest's `tests` feature. |
 | Compilers (initial) | GCC 11+ and Clang 14+ on Linux. Primary development is on WSL. |
 | Windows / MSVC | MSVC 19.30+ (VS 2022) support and CI are their own milestone, M6 |
-| Packaging | Install rules, `find_package(watchtower)` and `FetchContent` support are added in the first milestone that needs them, no later than M5. M0 needs only a buildable CMake project with the core target and tests. |
+| Packaging | Added in M5 (D23). Install rules export `watchtower::core` and `watchtower::scheduler` for `find_package(watchtower)`, and are generated when `WATCHTOWER_INSTALL` is on, which by default it is only for the top-level project. Before 1.0 the package accepts only requests with the same minor version. `FetchContent` needs no setup, and builds none of Watchtower's tests, examples or benchmarks. |
 | Versioning | SemVer. No ABI-stability promise before 1.0. |
 | License | Chosen before the first release |
 | Formatting | The owner's `.clang-format`, at the repository root |
@@ -787,8 +787,10 @@ watchtower/
 ├── .clang-format
 ├── .clang-tidy          lint configuration (D17)
 ├── .githooks/pre-commit  the CI gate (D17)
+├── cmake/                the package config file (D23)
 ├── docs/                 this specification and the prior-art audit
 ├── examples/             example applications, built when Watchtower is the top-level project
+├── test/package/         packaging smoke tests: a consumer project and the script that drives it (D23)
 └── core/                 watchtower::core
     ├── CMakeLists.txt
     ├── include/watchtower/   public headers
@@ -1457,6 +1459,21 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
   - `sizeof(context_value)` equals `sizeof(std::string)`, so `result` is unchanged. `verdict.h` now includes `<charconv>`.
   - §25 stays open. Typed storage can replace the text behind the same constructors and `to_string`.
   - The warehouse example drops all 17 `std::to_string` calls, and its output and exit status are unchanged.
+- **Packaging (stage 3, §22, §26.9).** Install rules and a package config file for `find_package(watchtower)`, with both targets in one export set and no components. The package is versioned `SameMinorVersion` until 1.0, since a minor version may break the API before then, and `SameMajorVersion` after. Shared builds carry no `SOVERSION` before 1.0 (D12). `WATCHTOWER_INSTALL` defaults to on only for the top-level project.
+  - **Adopted: packaging smoke tests (§26.9)** in the gate. `test/package/smoke.sh` builds a consumer project that links only `watchtower::scheduler`:
+    - against static and shared installs
+    - and through `FetchContent`
+  - **What the smoke tests check:**
+    - no installed text file names the source tree
+    - requests for 0.0 and 0.2 both reject 0.1
+    - a `FetchContent` build skips Watchtower's tests, examples and benchmarks
+  - **Planted-bug checks of the smoke tests:** each of these was caught when planted in a reference build:
+    - same-major compatibility
+    - a missing namespace or export name
+    - core linked privately to the scheduler
+    - tests on by default
+    - a missing version file
+  - **Done (2026-11-27).** The smoke tests pass in the gate in about 22 s, and every other gate step is unchanged. Each target's headers are now a `FILE_SET HEADERS`, which also supplies its include path in the build tree.
 - **Carried over from D22:** the gate, a §26.8 API review of any public addition, the MUST audit, a coverage re-measure and benchmarks at milestone exit, and planted-bug checks of each stage's tests.
 
 ---
@@ -1465,6 +1482,7 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
 
 - Added D23, the M5 opening: benchmarks report medians, the first §19 target's miss is accepted as environmental, and the library adds no macros.
 - §10.2 and §25: `context_value` is a class that converts from strings, `bool` and numbers.
+- §22 and §22.1: packaging, the `cmake/` directory and the smoke tests.
 
 ## Changes in 0.11
 

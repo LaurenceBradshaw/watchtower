@@ -66,6 +66,7 @@ for preset in "${presets[@]}"; do
     step "build and test $preset" build_and_test "$preset"
 done
 step "build release (-Werror)" cmake --build --preset release
+step "packaging smoke tests" test/package/smoke.sh
 step "clang-tidy core/src scheduler/src" run-clang-tidy-18 -p build/debug -quiet 'core/src/' 'scheduler/src/'
 
 if [ "$failed" -ne 0 ]; then

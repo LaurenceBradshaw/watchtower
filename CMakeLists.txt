@@ -5,6 +5,7 @@ project(watchtower VERSION 0.1.0 LANGUAGES CXX)
 option(WATCHTOWER_TESTS      "Build the unit tests"                 ${PROJECT_IS_TOP_LEVEL})
 option(WATCHTOWER_WERROR     "Treat compiler warnings as errors"    OFF)
 option(WATCHTOWER_EXCEPTIONS "Build with C++ exceptions enabled"    ON)
+option(WATCHTOWER_INSTALL    "Generate install rules"               ${PROJECT_IS_TOP_LEVEL})
 set(WATCHTOWER_SANITIZE "" CACHE STRING "Sanitizers: address,undefined or thread; empty for none")
 
 if(MSVC)
@@ -53,4 +54,24 @@ add_subdirectory(scheduler)
 
 if(PROJECT_IS_TOP_LEVEL)
     add_subdirectory(examples)
+endif()
+
+if(WATCHTOWER_INSTALL)
+    include(GNUInstallDirs)
+    include(CMakePackageConfigHelpers)
+    set(watchtower_config_dir ${CMAKE_INSTALL_LIBDIR}/cmake/watchtower)
+
+    install(TARGETS watchtower_core watchtower_scheduler EXPORT watchtower-targets FILE_SET HEADERS)
+    install(EXPORT watchtower-targets NAMESPACE watchtower:: DESTINATION ${watchtower_config_dir})
+
+    # before 1.0 a minor version may break the API (section 22); SameMajorVersion from 1.0
+    write_basic_package_version_file(
+        ${CMAKE_CURRENT_BINARY_DIR}/watchtower-config-version.cmake
+        COMPATIBILITY SameMinorVersion
+    )
+    install(FILES
+        cmake/watchtower-config.cmake
+        ${CMAKE_CURRENT_BINARY_DIR}/watchtower-config-version.cmake
+        DESTINATION ${watchtower_config_dir}
+    )
 endif()
