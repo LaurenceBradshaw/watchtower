@@ -12,11 +12,11 @@ watchtower::context describe( const std::string& sku, int on_hand, int reserved,
 {
     return {
         { "sku", sku },
-        { "on_hand", std::to_string( on_hand ) },
-        { "reserved", std::to_string( reserved ) },
-        { "received", std::to_string( received ) },
-        { "shipped", std::to_string( shipped ) },
-        { "returned", std::to_string( returned ) }
+        { "on_hand", on_hand },
+        { "reserved", reserved },
+        { "received", received },
+        { "shipped", shipped },
+        { "returned", returned }
     };
 }
 

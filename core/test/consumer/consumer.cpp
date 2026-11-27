@@ -48,9 +48,9 @@ namespace
         .category    = "net",
         .severity    = watchtower::severity::warning,
         .description = "every member",
-        .check       = [] { return watchtower::verdict::fail( "bad", { { "k", "v" } } ); },
-        .diagnose    = [] { return std::string( "state" ); },
-        .enabled     = false,
+        .check = [] { return watchtower::verdict::fail( "bad", { { "k", "v" }, { "n", 1 }, { "x", 0.5 }, { "b", true } } ); },
+        .diagnose = [] { return std::string( "state" ); },
+        .enabled  = false,
     } );
     if( full )
     {

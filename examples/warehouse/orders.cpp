@@ -174,10 +174,7 @@ watchtower::verdict order_book::backlog_within_limit() const
     const std::lock_guard lock( mutex_ );
     if( queue_.size() > backlog_limit_ )
     {
-        return watchtower::verdict::fail(
-            "backlog over limit",
-            { { "waiting", std::to_string( queue_.size() ) }, { "limit", std::to_string( backlog_limit_ ) } }
-        );
+        return watchtower::verdict::fail( "backlog over limit", { { "waiting", queue_.size() }, { "limit", backlog_limit_ } } );
     }
     return watchtower::verdict::pass();
 }
@@ -196,10 +193,10 @@ watchtower::verdict order_book::stats_match_ledger() const
     {
         return watchtower::verdict::fail(
             "dashboard statistics drifted from the ledger",
-            { { "shipped_shown", std::to_string( stats_.shipped ) },
-              { "shipped_in_ledger", std::to_string( shipped ) },
-              { "failed_shown", std::to_string( stats_.failed ) },
-              { "failed_in_ledger", std::to_string( failed ) } }
+            { { "shipped_shown", stats_.shipped },
+              { "shipped_in_ledger", shipped },
+              { "failed_shown", stats_.failed },
+              { "failed_in_ledger", failed } }
         );
     }
     return watchtower::verdict::pass();

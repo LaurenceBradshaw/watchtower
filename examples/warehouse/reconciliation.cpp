@@ -43,12 +43,12 @@ watchtower::verdict reconciliation::books_balance() const
     }
     return watchtower::verdict::fail(
         "books do not balance",
-        { { "reserved_in_inventory", std::to_string( stock.reserved ) },
-          { "units_in_open_orders", std::to_string( open ) },
-          { "shipped_by_inventory", std::to_string( stock.shipped ) },
-          { "shipped_by_orders", std::to_string( sold ) },
-          { "returned_to_inventory", std::to_string( stock.returned ) },
-          { "returned_by_orders", std::to_string( returned ) } }
+        { { "reserved_in_inventory", stock.reserved },
+          { "units_in_open_orders", open },
+          { "shipped_by_inventory", stock.shipped },
+          { "shipped_by_orders", sold },
+          { "returned_to_inventory", stock.returned },
+          { "returned_by_orders", returned } }
     );
 }
 

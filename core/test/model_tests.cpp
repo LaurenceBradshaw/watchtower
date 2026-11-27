@@ -712,7 +712,8 @@ private:
         {
             if( r.outcome != outcome::pass && failure_.empty() )
             {
-                failure_ = "self-check " + r.name + " failed for " + ( r.context.empty() ? "" : r.context[0].second );
+                failure_ = "self-check " + r.name + " failed for " +
+                           ( r.context.empty() ? "" : watchtower::to_string( r.context[0].second ) );
             }
         }
     }

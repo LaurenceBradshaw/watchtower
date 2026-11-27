@@ -204,10 +204,22 @@ The set of `outcome` enumerators is not guaranteed to be closed. Code that switc
 ### 10.2 Verdict and context
 
 ```cpp
-using context_value = std::string;                                  // see §25: may become a variant
-using context       = std::vector<std::pair<std::string, context_value>>;
+template <class T>
+concept context_number = /* floating point, or integral other than bool and the character types */;
 
-std::string to_string(const context_value&);                        // v1: returns the string
+class context_value {                                               // text in v1; see §25
+public:
+    context_value() = default;                                      // empty text
+    context_value(std::string text);                                // implicit, as are all below
+    context_value(std::string_view text);
+    context_value(const char* text);                                // precondition: not null
+    template <std::same_as<bool> B> context_value(B value);         // "true" or "false"
+    template <context_number T> context_value(T number);
+    friend bool operator==(const context_value&, const context_value&);   // compares the text
+};
+using context = std::vector<std::pair<std::string, context_value>>;
+
+std::string to_string(const context_value&);                        // the text
 
 struct verdict {
     watchtower::outcome outcome = watchtower::outcome::error;
@@ -226,6 +238,11 @@ struct verdict {
 - A check callable may return either `bool` or `verdict`. A `bool` return converts implicitly to `pass`/`fail`, so `check_function` accepts both kinds of callable. The constructor is constrained to *exactly* `bool`, so a check that accidentally returns an integer or a pointer does not compile.
 - A default-constructed `verdict` is `error` with the message "no verdict set". A check that forgets to set its verdict never reports `pass`.
 - If a verdict carries any outcome other than `pass`, `fail` or `error`, it is recorded as `error` with the message "invalid outcome from check".
+- A context value converts implicitly from a string, a `bool` or a number, so a check writes `{"waiting", queue.size()}` with no `std::to_string`.
+  - Integers become their decimal text. `signed char` and `unsigned char` count as integers, so `std::int8_t` and `std::uint8_t` print as numbers.
+  - Floating-point values become the shortest text that reads back as the same value (`std::to_chars` with no format), e.g. `0.1`, `100`, `1e+300`, `inf`.
+  - `char`, `wchar_t`, `char8_t`, `char16_t` and `char32_t`, pointers other than `const char*`, `nullptr` and enumerations do not convert, so a mistaken value does not compile.
+  - A context value does not convert back to a string. Readers use `to_string`.
 - Context is an ordered list of key/value pairs, kept in insertion order. Duplicate keys are permitted and preserved. Code that *reads* context values (reporters, observers) SHOULD convert them with `watchtower::to_string`, so that it keeps working if values become typed (§25).
 
 ### 10.3 Result
@@ -366,8 +383,7 @@ private:
 .check = [this]() -> watchtower::verdict {
     const auto active = active_count();
     if (active > limit_) {
-        return watchtower::verdict::fail("over limit", {{"active", std::to_string(active)},
-                                                        {"limit",  std::to_string(limit_)}});
+        return watchtower::verdict::fail("over limit", {{"active", active}, {"limit", limit_}});
     }
     return watchtower::verdict::pass();
 },
@@ -857,7 +873,7 @@ Each of these was deliberately left out of v1. The v1 design keeps each one adda
 
 | Extension | Origin | What v1 does to keep it possible |
 |---|---|---|
-| Typed context values (`std::variant<std::int64_t, double, bool, std::string>`) | D1 iii | `context_value` is an alias. Readers use `watchtower::to_string`. Constructing context from strings stays valid after the change. |
+| Typed context values (`std::variant<std::int64_t, double, bool, std::string>`) | D1 iii | `context_value` is a class that stores text and already converts from strings, `bool` and numbers (D23). Readers use `watchtower::to_string`. Typed storage can replace the text without changing how context is built or read. |
 | `degraded` outcome | D4 b | `outcome` is documented as open (§10.1). Streaks are defined as "non-pass", which would include `degraded`. |
 | Per-evaluation severity override | D5 B | `result::severity` is already per-result. An `std::optional<severity>` can be added to `verdict` with a default. |
 | Library-driven parallel evaluation | D7 C | Concurrent evaluation and concurrent observer calls are already permitted and specified (§16, §17.2). Batch functions can gain an execution-policy overload. |
@@ -1432,7 +1448,15 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
 - **Macros: none.**
   - The spec allows `WATCHTOWER_`-prefixed macros (§11.1, §26.8). But LOCKED-4 rules out the usual registration macros, and C++20 already covers source locations and deferred evaluation. What remains is stringifying an expression or a name.
   - In the warehouse example, messages are written for people, and context keys mostly differ from the expressions that produce the values, so stringified text would read worse. A macro that returns a failing verdict also hides a `return`.
-  - The verbosity the example does have is `std::to_string` on every context value, and `add(...).value()` in member initialisers. The first gets an ordinary function in a later M5 stage (library candidate 6). The second goes into the quick-start guidance (candidate 7).
+  - The verbosity the example does have is `std::to_string` on every context value, and `add(...).value()` in member initialisers. The first is handled without a macro in stage 2 (library candidate 6). The second goes into the quick-start guidance (candidate 7).
+- **Context values from numbers (stage 2, library candidate 6).** `context_value` stops being an alias for `std::string` and becomes a class that holds text and converts implicitly from strings, `bool`, integers and floating-point values (§10.2). The other option was a factory function returning the pair. It would have been purely additive but saved only a few characters per entry. The class changes a public type, but only for code that used a value directly as a `std::string`, which §10.2 already said not to do. One of the repository's own tests did, and now calls `to_string`. It also moves context towards §25's typed values, because the constructors are already the ones typed values would need.
+- **Stage 2 API review (§26.8), 2026-11-27.**
+  - `to_string` is `[[nodiscard]]`. The constructors that copy or format text can allocate, so they aren't `noexcept`. The default constructor and `operator==` are implicitly `noexcept`.
+  - Misuse is caught at compile time, and tests cover it: character types, pointers other than `const char*`, `nullptr`, and enumerations don't convert. A null `const char*` that isn't the literal `nullptr` is a precondition violation, as it is for `std::string`.
+  - `context_number` is a new public name. It follows §11.1 and is named in §10.2, so users can constrain their own helpers with it.
+  - `sizeof(context_value)` equals `sizeof(std::string)`, so `result` is unchanged. `verdict.h` now includes `<charconv>`.
+  - §25 stays open. Typed storage can replace the text behind the same constructors and `to_string`.
+  - The warehouse example drops all 17 `std::to_string` calls, and its output and exit status are unchanged.
 - **Carried over from D22:** the gate, a §26.8 API review of any public addition, the MUST audit, a coverage re-measure and benchmarks at milestone exit, and planted-bug checks of each stage's tests.
 
 ---
@@ -1440,6 +1464,7 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
 ## Changes in 0.12
 
 - Added D23, the M5 opening: benchmarks report medians, the first §19 target's miss is accepted as environmental, and the library adds no macros.
+- §10.2 and §25: `context_value` is a class that converts from strings, `bool` and numbers.
 
 ## Changes in 0.11
 
