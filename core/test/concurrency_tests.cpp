@@ -700,3 +700,199 @@ TEST_CASE( "17.3 remove from another thread waits for a running diagnose to fini
     REQUIRE( ran.has_value() );
     CHECK( ran->diagnostics == "d" );
 }
+
+TEST_CASE( "14 clear and clear_all race run_all, snapshot and history, and counts still add up" )
+{
+    constexpr int         stable_rules = 4;
+    constexpr int         batches      = 200;
+    constexpr int         clears       = 300;
+    constexpr int         churns       = 100;
+    constexpr std::size_t capacity     = 5;
+    constexpr int         final_runs   = 3;
+
+    registry          reg( { .history_capacity = capacity } );
+    std::atomic<bool> stop { false };
+    std::atomic<int>  failures { 0 };
+    const auto        expect = [&failures]( bool ok )
+    {
+        if( !ok )
+        {
+            ++failures;
+        }
+    };
+
+    std::atomic<std::uint64_t> calls { 0 };
+    std::vector<registration>  stable;
+    std::vector<rule_id>       stable_ids;
+    for( int i = 0; i < stable_rules; ++i )
+    {
+        stable.push_back( add_rule( reg, make_rule( "s" + std::to_string( i ), [&calls] { return calls++ % 3 != 0; } ) ) );
+        stable_ids.push_back( stable.back().id() );
+    }
+
+    const auto read_consistently = [&]
+    {
+        while( !stop )
+        {
+            for( const rule_status& st : reg.snapshot() )
+            {
+                expect( st.evaluations == st.passes + st.failures + st.errors );
+                expect( st.failure_streak <= st.evaluations );
+                expect( st.max_duration <= st.total_duration );
+                expect( ( st.evaluations == 0 ) == !st.last_outcome.has_value() );
+                expect( ( st.evaluations == 0 ) == !st.last_evaluated.has_value() );
+
+                const auto got = reg.history( st.id );
+                if( !got.has_value() )
+                {
+                    expect( st.name.starts_with( "churn" ) && got.error().code == errc::unknown_rule );
+                    continue;
+                }
+                std::vector<std::uint64_t> sequences;
+                for( const result& r : got.value() )
+                {
+                    expect( r.id == st.id && r.sequence != 0 );
+                    sequences.push_back( r.sequence );
+                }
+                expect( sequences.size() <= capacity );
+                expect( strictly_increasing( sequences ) );
+            }
+        }
+    };
+
+    {
+        std::vector<std::jthread> readers;
+        readers.emplace_back( read_consistently );
+        readers.emplace_back( read_consistently );
+        {
+            std::vector<std::jthread> threads;
+            for( int w = 0; w < 2; ++w )
+            {
+                threads.emplace_back(
+                    [&]
+                    {
+                        for( int b = 0; b < batches; ++b )
+                        {
+                            for( const result& r : reg.run_all() )
+                            {
+                                expect( r.sequence != 0 );
+                            }
+                        }
+                    }
+                );
+            }
+            threads.emplace_back(
+                [&]
+                {
+                    for( int i = 0; i < clears; ++i )
+                    {
+                        if( i % 4 == 0 )
+                        {
+                            reg.clear_all();
+                        }
+                        else
+                        {
+                            expect( reg.clear( stable_ids[static_cast<std::size_t>( i ) % stable_ids.size()] ).has_value() );
+                        }
+                    }
+                }
+            );
+            threads.emplace_back(
+                [&]
+                {
+                    for( int i = 0; i < churns; ++i )
+                    {
+                        auto added = reg.add( make_rule( "churn." + std::to_string( i ), [] { return false; } ) );
+                        expect( added.has_value() );
+                        if( !added.has_value() )
+                        {
+                            continue;
+                        }
+                        registration  handle = std::move( added ).value();
+                        const rule_id id     = handle.id();
+                        expect( reg.run( id ).has_value() );
+                        expect( reg.clear( id ).has_value() );
+                        expect( reg.remove( handle.release() ).has_value() );
+                        const auto gone = reg.clear( id );
+                        expect( !gone.has_value() && gone.error().code == errc::unknown_rule );
+                    }
+                }
+            );
+        }
+        stop = true;
+    }
+
+    CHECK( failures == 0 );
+
+    reg.clear_all();
+    for( int i = 0; i < final_runs; ++i )
+    {
+        static_cast<void>( reg.run_all() );
+    }
+    const std::vector<rule_status> final_state = reg.snapshot();
+    REQUIRE( final_state.size() == stable_rules );
+    for( const rule_status& st : final_state )
+    {
+        CAPTURE( st.name );
+        CHECK( st.evaluations == final_runs );
+        CHECK( reg.history( st.id ).value().size() == final_runs );
+    }
+}
+
+TEST_CASE( "14 clear on another thread does not wait for an evaluation in flight, which is recorded afterwards" )
+{
+    registry          reg;
+    std::atomic<bool> entered { false };
+    std::atomic<bool> release { false };
+    std::atomic<bool> cleared { false };
+    int               calls = 0;
+
+    const registration handle = add_rule(
+        reg,
+        make_rule(
+            "a",
+            [&]
+            {
+                if( calls++ == 0 )
+                {
+                    return true;
+                }
+                entered = true;
+                static_cast<void>( wait_for( release ) );
+                return false;
+            }
+        )
+    );
+    const rule_id id = handle.id();
+    CHECK( reg.run( id ).value().outcome == outcome::pass );
+
+    std::optional<result> in_flight;
+    bool                  started      = false;
+    bool                  did_not_wait = false;
+    {
+        std::jthread runner( [&] { in_flight = reg.run( id ).value(); } );
+        started = wait_for( entered );
+        std::jthread clearer(
+            [&]
+            {
+                static_cast<void>( reg.clear( id ) );
+                reg.clear_all();
+                cleared = true;
+            }
+        );
+        did_not_wait = wait_for( cleared );
+        release      = true;
+    }
+
+    CHECK( started );
+    CHECK( did_not_wait );
+    REQUIRE( in_flight.has_value() );
+    const rule_status status = reg.snapshot().at( 0 );
+    CHECK( status.evaluations == 1 );
+    CHECK( status.failures == 1 );
+    CHECK( status.passes == 0 );
+    CHECK( status.last_outcome == outcome::fail );
+    const std::vector<result> history = reg.history( id ).value();
+    REQUIRE( history.size() == 1 );
+    CHECK( history[0].sequence == in_flight->sequence );
+}

@@ -101,6 +101,12 @@ bool is_valid_category( std::string_view category )
     return category.empty() || is_valid_name( category );
 }
 
+// aggregates count every recorded result; history keeps only what the options ask for (section 14)
+bool is_kept_in_history( const registry_options& options, outcome o )
+{
+    return options.history_capacity > 0 && ( options.history_retention == retention::all || o != outcome::pass );
+}
+
 } // namespace
 
 registry::~registry()
@@ -226,6 +232,29 @@ expected<std::vector<result>> registry::history( rule_id id ) const
     oldest_first.insert( oldest_first.end(), ring.begin() + static_cast<std::ptrdiff_t>( e->history_next_ ), ring.end() );
     oldest_first.insert( oldest_first.end(), ring.begin(), ring.begin() + static_cast<std::ptrdiff_t>( e->history_next_ ) );
     return oldest_first;
+}
+
+// an evaluation in flight is not waited for; it is recorded when it finishes (D20)
+expected<void> registry::clear( rule_id id )
+{
+    const std::lock_guard lock( mutex_ );
+    entry*                e = resolve( id );
+    if( !e )
+    {
+        return unknown( "clear", id );
+    }
+
+    e->forget_results();
+    return {};
+}
+
+void registry::clear_all()
+{
+    const std::lock_guard lock( mutex_ );
+    for( const std::uint32_t index : order_ )
+    {
+        slots_[index].entry_->forget_results();
+    }
 }
 
 std::vector<rule_status> registry::snapshot() const
@@ -429,15 +458,18 @@ expected<result> registry::run( rule_id id )
         a.max_duration   = std::max( a.max_duration, duration );
         a.total_duration += duration;
 
-        std::vector<result>& h = evaluating->history_;
-        if( h.size() < history_capacity )
+        if( is_kept_in_history( options_, r.outcome ) )
         {
-            h.push_back( r );
-        }
-        else
-        {
-            h[evaluating->history_next_] = r;
-            evaluating->history_next_    = ( evaluating->history_next_ + 1 ) % history_capacity;
+            std::vector<result>& h = evaluating->history_;
+            if( h.size() < options_.history_capacity )
+            {
+                h.push_back( r );
+            }
+            else
+            {
+                h[evaluating->history_next_] = r;
+                evaluating->history_next_    = ( evaluating->history_next_ + 1 ) % options_.history_capacity;
+            }
         }
     }
     return r;

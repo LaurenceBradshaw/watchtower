@@ -1,12 +1,12 @@
 # Watchtower — Runtime Invariant Registry and Diagnostics Specification
 
 **Document status:** Ready for implementation (M0)  
-**Version:** 0.8  
+**Version:** 0.9  
 **Intended audience:** Library maintainers, implementers, reviewers, and prospective contributors  
 **Language baseline:** C++20  
 **Namespace:** `watchtower`  
 **Working repository name:** `watchtower`  
-**Decision record:** [Appendix A](#appendix-a--decision-record) (D1–D16 and the naming decision, made 2026-11-25; D17–D19 made 2026-11-26)  
+**Decision record:** [Appendix A](#appendix-a--decision-record) (D1–D16 and the naming decision, made 2026-11-25; D17–D19 made 2026-11-26; D20 made 2026-11-27)  
 **Prior-art audit:** [watchtower-prior-art.md](watchtower-prior-art.md)
 
 Conventions: when capitalised, MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as defined in RFC 2119. Code blocks show the shape of the API and its semantics. Exact headers, `noexcept` specifiers and overload sets are implementation details unless the text says otherwise.
@@ -516,7 +516,7 @@ struct rule_status {
 
 - **History.** A per-rule ring buffer of `result` copies, holding `registry_options::history_capacity` entries (default 32). A capacity of 0 disables history. With `retention::non_pass`, only `fail` and `error` results are stored. Aggregates count every recorded result regardless of retention.
 - **Sequence numbers.** Registry-global and strictly increasing. They are never reset.
-- **`clear(id)` / `clear_all()`.** These reset history, all counters, the streak, the `last_*` times, and the max and total duration. They keep the definition and the enabled flag. Sequence numbering continues.
+- **`clear(id)` / `clear_all()`.** These reset history and every aggregate: the counters, the streak, `last_outcome`, the `last_*` times, and the max and total duration. A cleared rule looks like one that has never run. They keep the definition and the enabled flag, and history storage is kept for reuse. Sequence numbering continues. An evaluation in flight when `clear` is called is recorded as usual when it finishes, including one whose check cleared its own rule. `clear` of an unknown ID returns `errc::unknown_rule`.
 - **Clocks.** The `last_*` times use the steady clock, so a reporter can compute "how long ago" (and so detect staleness, §15) without a wall clock. Each is the steady-clock reading taken when that evaluation started (§12.1 step 4).
 - **Snapshot order.** `snapshot()` lists rules in registration order, as `run_all` evaluates them.
 
@@ -1250,7 +1250,47 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
 
     The first §19 target, at most 180 ns per rule at 10,000 rules, is met by the median but not by every run. Full histories for 10,000 rules hold about 92 MB, since a `result` is 288 bytes, and each run copies one result into a slot that is likely out of cache.
 
+### D20 — M2 quality-assurance measures and scope
+
+*Decided 2026-11-27 (§26.10, "M2" row).*
+
+- **Adopted.**
+  - **Model-based harness extended (§26.2).** Each sequence picks a history capacity (0, 1, 2, 5 or 32) and a retention mode, and the operations gain `clear` and `clear_all`. The self-check rules use the configured capacity, and under `non_pass` they check that no `pass` is stored.
+  - **Allocation test for capacity 0 (§26.7).** With history disabled, a run whose result needs the heap makes no more allocations than producing the result itself, so no history copy is made.
+  - **Concurrency tests extended.** `clear` and `clear_all` race with `run_all`, `snapshot()` and `history()` under TSan. Counts still add up, and history never exceeds the capacity.
+  - **Carried over from D19:** the MUST audit, the §26.8 API review of the M2 additions, a coverage re-measure and benchmarks at milestone exit, and planted-bug checks of each stage's tests.
+- **Scope.**
+  - `history_capacity` and `history_retention` are fixed when the registry is constructed (§11.2).
+  - `clear` resets every aggregate, `last_outcome` included, and keeps history storage (§14).
+  - An evaluation in flight across a `clear` is recorded when it finishes. Dropping it would need a per-rule epoch and a new kind of unrecorded result.
+  - Library candidate 9, running a disabled rule on demand, is deferred to M3, where scheduled and unscheduled rules can be told apart.
+- **M2 exit review (2026-11-27).**
+  - **MUST audit.** The M2 MUSTs are "history MUST be bounded" (§19), now with a configurable capacity, and the `-fno-exceptions` build (§11.3). Both map to tests: the retention tests and the model's self-checks bound history at every capacity, the `clear` race checks the bound under TSan, and the gate builds without exceptions. §20 tests 9 and 20 are covered by the retention and clear tests. The consumer check now builds `registry_options` with all four members and calls `clear` and `clear_all`.
+  - **API review (§26.8)** of `retention`, `registry_options::history_capacity` and `history_retention`, `clear` and `clear_all`. `clear` returns the `[[nodiscard]]` `expected<void>`, like `enable` and `disable`. Neither function is `noexcept`, since both lock a `std::mutex`. `non_pass` means "not `pass`", so a future `degraded` outcome (§25) would be kept. Nothing changed.
+  - **Coverage**, llvm-cov over core's sources and headers with the main suite: 97.8% of lines and 96.7% of branches, against 97.7% and 96.0% for M1 measured the same way. The M1 figures recorded in D19 used a different file set. Every M2 line is covered. The gaps are unchanged: the generation wrap, `expected` misuse paths, and `to_string(outcome)` cases tested only at compile time.
+  - **Benchmarks**, clang-18 release under WSL2, medians of 7 runs alternating with an M1 build in the same session:
+
+    | Case | M1, ns per op | M2, ns per op |
+    |---|---|---|
+    | `run`, trivial check | 71 | 75 |
+    | `run`, trivial check, capacity 0 | | 63 |
+    | `run`, 4 threads on one rule | 227 | 222 |
+    | `run`, failing check with diagnose | 107 | 115 |
+    | `history`, 32 results | 979 | 1024 |
+    | `snapshot`, 10,000 rules, per rule | 12 | 12 |
+    | `run_all`, 10 rules, per rule | 90 | 96 |
+    | `run_all`, 10,000 rules, per rule | 193 | 184 |
+    | `run_all`, 10,000 rules, capacity 0, per rule | | 84 |
+    | `run_all`, 10,000 disabled rules, per rule | 0.7 | 0.7 |
+
+    M2 costs the same as M1 within noise. The first §19 target, at most 180 ns per rule at 10,000 rules, was missed by both builds' medians in this session. The machine was slower than at M1 exit, when M1's median was 172 ns. With history off the same batch costs 84 ns per rule, so about 100 ns of the 180 ns is copying results into history slots that are out of cache.
+
 ---
+
+## Changes in 0.9
+
+- Added D20, the M2 quality-assurance measures and scope, and the M2 exit review.
+- §14: `clear` also resets `last_outcome`, keeps history storage, and records an evaluation that was in flight when it was called. `clear` of an unknown ID returns `unknown_rule`.
 
 ## Changes in 0.8
 

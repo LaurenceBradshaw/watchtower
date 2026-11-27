@@ -132,3 +132,82 @@ TEST_CASE( "19 live allocations stay flat once every rule's history is full" )
         REQUIRE( live.load() == full );
     }
 }
+
+TEST_CASE( "14 clear keeps history storage, so refilling allocates no more than overwriting a full ring" )
+{
+    registry           reg;
+    const registration handle = std::move( reg.add( { .name = "r", .check = [] { return true; } } ) ).value();
+    const auto         id     = handle.id();
+
+    const auto allocations_for_32_runs = [&]
+    {
+        const std::size_t before = allocations.load();
+        for( int i = 0; i < 32; ++i )
+        {
+            static_cast<void>( reg.run( id ) );
+        }
+        return allocations.load() - before;
+    };
+    static_cast<void>( allocations_for_32_runs() );
+    const std::size_t overwriting = allocations_for_32_runs();
+
+    REQUIRE( reg.clear( id ).has_value() );
+    CHECK( allocations_for_32_runs() == overwriting );
+
+    reg.clear_all();
+    CHECK( allocations_for_32_runs() == overwriting );
+}
+
+namespace
+{
+
+// run allocations beyond what the check itself allocates; any history copy shows up here
+std::size_t allocations_beyond_the_check( watchtower::registry_options options, watchtower::verdict ( *make )() )
+{
+    registry    reg( std::move( options ) );
+    std::size_t in_check = 0;
+    auto        added    = reg.add(
+        { .name = "r",
+                    .check =
+                        [&in_check, make]
+                    {
+              const std::size_t   before = allocations.load();
+              watchtower::verdict v      = make();
+              in_check += allocations.load() - before;
+              return v;
+          } }
+    );
+    REQUIRE( added.has_value() );
+    const registration handle = std::move( added ).value();
+
+    static_cast<void>( reg.run( handle.id() ) ); // warm up per-thread state
+    in_check                = 0;
+    const std::size_t total = allocations_during( [&] { static_cast<void>( reg.run( handle.id() ) ); } );
+    return total - in_check;
+}
+
+watchtower::verdict heavy_pass()
+{
+    watchtower::verdict v = heavy_failure();
+    v.outcome             = watchtower::outcome::pass;
+    return v;
+}
+
+} // namespace
+
+TEST_CASE( "14 with capacity 0 a run allocates only what its check allocates, so no history copy is made" )
+{
+    using watchtower::retention;
+
+    CHECK( allocations_beyond_the_check( { .history_capacity = 0 }, heavy_failure ) == 0 );
+    CHECK( allocations_beyond_the_check( { .history_capacity = 0 }, heavy_pass ) == 0 );
+    CHECK(
+        allocations_beyond_the_check( { .history_capacity = 0, .history_retention = retention::non_pass }, heavy_failure ) == 0
+    );
+    CHECK(
+        allocations_beyond_the_check( { .history_capacity = 32, .history_retention = retention::non_pass }, heavy_pass ) == 0
+    );
+
+    // the same run with history on pays for the copy, so the measurement can see one
+    CHECK( allocations_beyond_the_check( { .history_capacity = 32 }, heavy_failure ) > 0 );
+}

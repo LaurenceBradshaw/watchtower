@@ -75,8 +75,16 @@ private:
     rule_id   id_ {};
 };
 
+enum class retention
+{
+    all,
+    non_pass
+};
+
 struct registry_options
 {
+    std::size_t                                            history_capacity  = 32; // per rule; 0 disables history
+    retention                                              history_retention = retention::all;
     std::function<std::chrono::steady_clock::time_point()> steady_now {};
     std::function<std::chrono::system_clock::time_point()> wall_now {};
 };
@@ -103,6 +111,8 @@ public:
 
     [[nodiscard]] std::vector<rule_status> snapshot() const;
     expected<std::vector<result>>          history( rule_id id ) const; // oldest first
+    expected<void>                         clear( rule_id id );
+    void                                   clear_all();
 
     expected<result>    run( rule_id id );
     std::vector<result> run_category( std::string_view category );
@@ -134,9 +144,15 @@ private:
 
         std::vector<result> history_ {};       // ring of recorded results, guarded by mutex_
         std::size_t         history_next_ = 0; // where the next result goes once the ring is full
-    };
 
-    static constexpr std::size_t history_capacity = 32; // D19: configurable in M2
+        // as if it never ran; history storage is kept for reuse (section 14)
+        void forget_results() noexcept
+        {
+            aggregates_ = {};
+            history_.clear();
+            history_next_ = 0;
+        }
+    };
 
     struct slot
     {

@@ -33,7 +33,7 @@ using watchtower::rule;
 using watchtower::rule_id;
 using watchtower::verdict;
 
-constexpr std::size_t capacity = 32; // D19: fixed until M2
+constexpr std::size_t capacity = 32; // the default history_capacity
 
 rule make_rule( std::string name, check_function check = [] { return true; }, std::string category = {} )
 {

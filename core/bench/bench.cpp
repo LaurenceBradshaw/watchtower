@@ -1,7 +1,7 @@
 // Copyright 2026 Laurence Bradshaw
 
 // Performance benchmarks (spec section 26.7, D19). Build with the release preset.
-// Every recorded run appends to history; the warm-up fills it first.
+// Every recorded run appends to history unless the case says capacity 0; the warm-up fills it first.
 #include <watchtower/registry.h>
 
 #include <chrono>
@@ -51,9 +51,10 @@ void fill_history( registry& reg )
     }
 }
 
-double batch( const char* label, std::size_t rules, bool enabled, std::size_t repeats )
+double
+batch( const char* label, std::size_t rules, bool enabled, std::size_t repeats, watchtower::registry_options options = {} )
 {
-    registry   reg;
+    registry   reg( std::move( options ) );
     const auto handles = add_rules( reg, rules, enabled );
     fill_history( reg );
     return measure(
@@ -74,6 +75,23 @@ double batch( const char* label, std::size_t rules, bool enabled, std::size_t re
 int main()
 {
     constexpr std::size_t runs = 1'000'000;
+
+    {
+        registry   no_history( { .history_capacity = 0 } );
+        const auto handles = add_rules( no_history, 1, true );
+        const auto id      = handles.front().id();
+        measure(
+            "run, trivial check, capacity 0",
+            runs,
+            [&]
+            {
+                for( std::size_t i = 0; i < runs; ++i )
+                {
+                    static_cast<void>( no_history.run( id ) );
+                }
+            }
+        );
+    }
 
     {
         registry   reg;
@@ -170,6 +188,7 @@ int main()
 
     batch( "run_all, 10 rules (per rule)", 10, true, 100'000 );
     const double per_rule = batch( "run_all, 10000 rules (per rule)", 10'000, true, 100 );
+    batch( "run_all, 10000, capacity 0 (per rule)", 10'000, true, 100, { .history_capacity = 0 } );
     batch( "run_all, 10000 disabled (per rule)", 10'000, false, 1'000 );
 
     // first section 19 target (D19): within twice the M0 baseline of 90 ns

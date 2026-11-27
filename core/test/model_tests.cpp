@@ -1,6 +1,6 @@
 // Copyright 2026 Laurence Bradshaw
 
-// Model-based test (spec section 26.2, D19): seeded random operation sequences are applied
+// Model-based test (spec section 26.2, D19, D20): seeded random operation sequences are applied
 // to the registry and to a plain reference model, and every returned value is compared.
 // WATCHTOWER_MODEL_SEQUENCES sets the budget; WATCHTOWER_MODEL_SEED replays one sequence.
 #include <watchtower/registry.h>
@@ -159,7 +159,7 @@ struct model_rule
     std::optional<registration>  handle {};  // empty once released
 };
 
-constexpr std::size_t history_capacity = 32; // D19: fixed until M2
+const std::vector<std::size_t> capacities = { 0, 1, 2, 5, 32 };
 
 const std::vector<std::string> names      = { "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7" };
 const std::vector<std::string> categories = { "", "a", "b" };
@@ -169,9 +169,13 @@ class harness
 public:
     explicit harness( std::uint64_t seed )
         : random_( seed ),
+          capacity_( capacities[pick( capacities.size() )] ),
+          retention_( chance( 50 ) ? watchtower::retention::all : watchtower::retention::non_pass ),
           reg_( watchtower::registry_options {
-              .steady_now = [this] { return now_; },
-              .wall_now   = [this] { return wall_at( now_ ); },
+              .history_capacity  = capacity_,
+              .history_retention = retention_,
+              .steady_now        = [this] { return now_; },
+              .wall_now          = [this] { return wall_at( now_ ); },
           } )
     {
         add_self_checks();
@@ -207,7 +211,8 @@ public:
             }
             if( !failure_.empty() )
             {
-                failure_ = "operation " + std::to_string( i ) + ": " + failure_;
+                failure_ = "operation " + std::to_string( i ) + " (capacity " + std::to_string( capacity_ ) +
+                           ( retention_ == watchtower::retention::all ? ", all" : ", non_pass" ) + "): " + failure_;
             }
         }
         return failure_;
@@ -408,8 +413,11 @@ private:
         }
         predict_diagnose( r, e );
         r.stats.record( e.result_outcome, started, s.takes );
-        r.history.push_back( e );
-        if( r.history.size() > history_capacity )
+        if( capacity_ > 0 && ( retention_ == watchtower::retention::all || e.result_outcome != outcome::pass ) )
+        {
+            r.history.push_back( e );
+        }
+        if( r.history.size() > capacity_ )
         {
             r.history.erase( r.history.begin() );
         }
@@ -612,8 +620,14 @@ private:
         );
         add_check(
             "self.history_bounded",
-            every_history( []( const rule_status& st, const std::vector<result>& h )
-                           { return h.size() == std::min<std::uint64_t>( st.evaluations, history_capacity ); } )
+            every_history(
+                [this]( const rule_status& st, const std::vector<result>& h )
+                {
+                    const std::uint64_t storable =
+                        retention_ == watchtower::retention::all ? st.evaluations : st.failures + st.errors;
+                    return h.size() == std::min<std::uint64_t>( storable, capacity_ );
+                }
+            )
         );
         add_check(
             "self.history_sequences_increase",
@@ -630,7 +644,7 @@ private:
         add_check(
             "self.history_belongs_to_rule",
             every_history(
-                []( const rule_status& st, const std::vector<result>& h )
+                [this]( const rule_status& st, const std::vector<result>& h )
                 {
                     return std::ranges::all_of(
                                h,
@@ -641,7 +655,18 @@ private:
                                             r.outcome == outcome::error );
                                }
                            ) &&
-                           ( h.empty() || h.back().outcome == st.last_outcome );
+                           ( retention_ == watchtower::retention::non_pass || h.empty() || h.back().outcome == st.last_outcome
+                           );
+                }
+            )
+        );
+        add_check(
+            "self.non_pass_stores_no_pass",
+            every_history(
+                [this]( const rule_status&, const std::vector<result>& h )
+                {
+                    return retention_ == watchtower::retention::all ||
+                           std::ranges::none_of( h, []( const result& r ) { return r.outcome == outcome::pass; } );
                 }
             )
         );
@@ -748,7 +773,7 @@ private:
 
     void step_once()
     {
-        switch( pick( 12 ) )
+        switch( pick( 14 ) )
         {
         case 0:
         case 1:
@@ -771,6 +796,10 @@ private:
             return run_category();
         case 10:
             return run_burst();
+        case 11:
+            return clear_one();
+        case 12:
+            return clear_everything();
         default:
             return run_all();
         }
@@ -921,12 +950,15 @@ private:
     // long enough to wrap the history ring, which random runs alone rarely do
     void run_burst()
     {
-        if( live_.empty() )
+        if( !live_.empty() )
         {
-            return;
+            run_burst( live_[pick( live_.size() )] );
         }
-        model_rule&       r = live_[pick( live_.size() )];
-        const std::size_t n = 1 + pick( history_capacity + 8 );
+    }
+
+    void run_burst( model_rule& r )
+    {
+        const std::size_t n = 1 + pick( capacity_ + 8 );
         for( std::size_t i = 0; i < n && failure_.empty(); ++i )
         {
             const auto got = reg_.run( r.id );
@@ -936,6 +968,46 @@ private:
                 return;
             }
             compare( got.value(), predict( r ), "burst" );
+        }
+    }
+
+    static void forget( model_rule& r )
+    {
+        r.stats   = {};
+        r.history = {};
+    }
+
+    // half the time wraps the ring, clears it, and wraps it again, which random runs alone rarely do
+    void clear_one()
+    {
+        const rule_id id     = any_id();
+        model_rule*   r      = live_by_id( id );
+        const bool    around = r && chance( 50 );
+        if( around )
+        {
+            run_burst( *r );
+        }
+        if( !failure_.empty() )
+        {
+            return;
+        }
+        expect_error( reg_.clear( id ), r ? std::nullopt : std::optional( errc::unknown_rule ), "clear" );
+        if( r )
+        {
+            forget( *r );
+        }
+        if( around )
+        {
+            run_burst( *r );
+        }
+    }
+
+    void clear_everything()
+    {
+        reg_.clear_all();
+        for( model_rule& r : live_ )
+        {
+            forget( r );
         }
     }
 
@@ -955,6 +1027,8 @@ private:
     }
 
     std::mt19937_64                  random_;
+    std::size_t                      capacity_;
+    watchtower::retention            retention_;
     steady_clock::time_point         now_ {};
     steady_clock::time_point         model_now_ {};
     std::uint64_t                    model_sequence_ = 0;

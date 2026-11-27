@@ -21,6 +21,13 @@ namespace
 {
     watchtower::registry reg( watchtower::registry_options { .steady_now = [] { return std::chrono::steady_clock::now(); } } );
     watchtower::registry plain;
+    watchtower::registry configured( {
+        .history_capacity  = 8,
+        .history_retention = watchtower::retention::non_pass,
+        .steady_now        = [] { return std::chrono::steady_clock::now(); },
+        .wall_now          = [] { return std::chrono::system_clock::now(); },
+    } );
+    configured.clear_all();
 
     auto added = reg.add( { .name = "net.limit", .check = [] { return true; } } );
     if( !added )
@@ -60,6 +67,8 @@ namespace
     static_cast<void>( reg.find( "net.limit" ) );
     static_cast<void>( reg.disable( handle.id() ) );
     static_cast<void>( reg.enable( handle.id() ) );
+    static_cast<void>( reg.clear( handle.id() ) );
+    reg.clear_all();
     static_cast<void>( std::hash<watchtower::rule_id> {}( handle.id() ) );
 }
 
