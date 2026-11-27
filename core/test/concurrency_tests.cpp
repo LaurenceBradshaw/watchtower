@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <numeric>
 #include <optional>
 #include <set>
@@ -26,6 +27,7 @@ namespace
 
 using watchtower::check_function;
 using watchtower::errc;
+using watchtower::observer_registration;
 using watchtower::outcome;
 using watchtower::registration;
 using watchtower::registry;
@@ -895,4 +897,411 @@ TEST_CASE( "14 clear on another thread does not wait for an evaluation in flight
     const std::vector<result> history = reg.history( id ).value();
     REQUIRE( history.size() == 1 );
     CHECK( history[0].sequence == in_flight->sequence );
+}
+
+TEST_CASE(
+    "16 destroying an observer_registration waits for a pass running it on another thread, and destroys the observer first"
+)
+{
+    registry                             reg;
+    std::atomic<bool>                    entered { false };
+    std::atomic<bool>                    release { false };
+    std::atomic<bool>                    returned { false };
+    auto                                 token             = std::make_shared<int>( 0 );
+    const std::weak_ptr<int>             watch             = token;
+    bool                                 destroyed_by_then = false;
+    std::optional<observer_registration> handle;
+    const registration                   a = add_rule( reg, make_rule( "a", [] { return true; } ) );
+    handle.emplace( reg.add_observer(
+        [&, token = std::move( token )]( const result& )
+        {
+            entered = true;
+            static_cast<void>( wait_for( release ) );
+        }
+    ) );
+
+    std::thread runner( [&] { static_cast<void>( reg.run( a.id() ) ); } );
+    const bool  started = wait_for( entered );
+    std::thread remover(
+        [&]
+        {
+            handle.reset();
+            destroyed_by_then = watch.expired();
+            returned          = true;
+        }
+    );
+    std::this_thread::sleep_for( 20ms );
+    const bool returned_early = returned.load();
+
+    release = true;
+    runner.join();
+    remover.join();
+
+    CHECK( started );
+    CHECK_FALSE( returned_early );
+    CHECK( destroyed_by_then );
+}
+
+TEST_CASE( "16 the wait covers the whole pass, including the observers after the one removed" )
+{
+    registry                             reg;
+    std::atomic<bool>                    in_later { false };
+    std::atomic<bool>                    release { false };
+    std::atomic<bool>                    returned { false };
+    const registration                   a     = add_rule( reg, make_rule( "a", [] { return true; } ) );
+    std::optional<observer_registration> first = reg.add_observer( []( const result& ) {} );
+    const observer_registration          later = reg.add_observer(
+        [&]( const result& )
+        {
+            in_later = true;
+            static_cast<void>( wait_for( release ) );
+        }
+    );
+
+    std::thread runner( [&] { static_cast<void>( reg.run( a.id() ) ); } );
+    const bool  started = wait_for( in_later );
+    std::thread remover(
+        [&]
+        {
+            first.reset();
+            returned = true;
+        }
+    );
+    std::this_thread::sleep_for( 20ms );
+    const bool returned_early = returned.load();
+
+    release = true;
+    runner.join();
+    remover.join();
+
+    CHECK( started );
+    CHECK_FALSE( returned_early );
+}
+
+TEST_CASE( "16 a pass that starts while a removal waits does not include the removed observer" )
+{
+    registry                             reg;
+    std::atomic<int>                     removed_calls { 0 };
+    std::atomic<int>                     blocker_calls { 0 };
+    std::atomic<bool>                    release { false };
+    std::atomic<bool>                    returned { false };
+    const registration                   a       = add_rule( reg, make_rule( "a", [] { return true; } ) );
+    std::optional<observer_registration> removed = reg.add_observer( [&]( const result& ) { ++removed_calls; } );
+    const observer_registration          blocker = reg.add_observer(
+        [&]( const result& )
+        {
+            if( blocker_calls++ == 0 )
+            {
+                static_cast<void>( wait_for( release ) );
+            }
+        }
+    );
+
+    std::thread runner( [&] { static_cast<void>( reg.run( a.id() ) ); } );
+    const bool  started = eventually( [&] { return blocker_calls.load() == 1; } );
+    std::thread remover(
+        [&]
+        {
+            removed.reset();
+            returned = true;
+        }
+    );
+    std::this_thread::sleep_for( 20ms ); // the remover has swapped the list and is waiting
+    static_cast<void>( reg.run( a.id() ) );
+    const bool returned_early = returned.load();
+
+    release = true;
+    runner.join();
+    remover.join();
+
+    CHECK( started );
+    CHECK_FALSE( returned_early );
+    CHECK( blocker_calls == 2 );
+    CHECK( removed_calls == 1 );
+}
+
+TEST_CASE( "16 an observer that removes itself returns at once, while a pass on another thread still runs it" )
+{
+    registry                             reg;
+    std::atomic<bool>                    blocked { false };
+    std::atomic<bool>                    release { false };
+    std::atomic<bool>                    self_removed { false };
+    std::atomic<bool>                    blocker_done { false };
+    auto                                 token = std::make_shared<int>( 0 );
+    const std::weak_ptr<int>             watch = token;
+    std::optional<observer_registration> handle;
+
+    const registration a = add_rule( reg, make_rule( "a", [] { return true; } ) );
+    const registration b = add_rule( reg, make_rule( "b", [] { return true; } ) );
+    handle.emplace( reg.add_observer(
+        [&, token = std::move( token )]( const result& r )
+        {
+            if( r.name == "a" )
+            {
+                blocked = true;
+                static_cast<void>( wait_for( release ) );
+                blocker_done = true;
+            }
+            else if( !self_removed )
+            {
+                handle.reset(); // deferred: this thread is in a pass holding it, and must not wait for the other
+                self_removed = true;
+            }
+        }
+    ) );
+
+    std::thread blocker( [&] { static_cast<void>( reg.run( a.id() ) ); } );
+    const bool  started                = wait_for( blocked );
+    bool        finished_while_blocked = false;
+    std::thread remover(
+        [&]
+        {
+            static_cast<void>( reg.run( b.id() ) );
+            finished_while_blocked = !blocker_done.load();
+        }
+    );
+    remover.join();
+    const bool alive_while_blocked = !watch.expired();
+
+    release = true;
+    blocker.join();
+
+    CHECK( started );
+    CHECK( self_removed );
+    CHECK( finished_while_blocked );
+    CHECK( alive_while_blocked );
+    CHECK( watch.expired() );
+}
+
+TEST_CASE( "16 an observer that removes another observer running on another thread does not wait, since its own pass holds it" )
+{
+    registry                             reg;
+    std::atomic<bool>                    blocked { false };
+    std::atomic<bool>                    release { false };
+    std::atomic<bool>                    blocker_done { false };
+    std::optional<observer_registration> victim;
+    const registration                   a       = add_rule( reg, make_rule( "a", [] { return true; } ) );
+    const registration                   b       = add_rule( reg, make_rule( "b", [] { return true; } ) );
+    const observer_registration          remover = reg.add_observer(
+        [&]( const result& r )
+        {
+            if( r.name == "b" && victim )
+            {
+                victim.reset();
+            }
+        }
+    );
+    victim.emplace( reg.add_observer(
+        [&]( const result& r )
+        {
+            if( r.name == "a" )
+            {
+                blocked = true;
+                static_cast<void>( wait_for( release ) );
+                blocker_done = true;
+            }
+        }
+    ) );
+
+    std::thread blocker( [&] { static_cast<void>( reg.run( a.id() ) ); } );
+    const bool  started                = wait_for( blocked );
+    bool        finished_while_blocked = false;
+    std::thread other(
+        [&]
+        {
+            static_cast<void>( reg.run( b.id() ) );
+            finished_while_blocked = !blocker_done.load();
+        }
+    );
+    other.join();
+
+    release = true;
+    blocker.join();
+
+    CHECK( started );
+    CHECK( finished_while_blocked );
+    CHECK_FALSE( victim.has_value() );
+}
+
+TEST_CASE( "16 an observer that removes itself from a nested pass does not deadlock, and is gone once the outer pass ends" )
+{
+    registry                             reg;
+    auto                                 token = std::make_shared<int>( 0 );
+    const std::weak_ptr<int>             watch = token;
+    std::optional<observer_registration> handle;
+    int                                  calls             = 0;
+    const registration                   inner             = add_rule( reg, make_rule( "inner", [] { return true; } ) );
+    const registration                   outer             = add_rule( reg, make_rule( "outer", [] { return true; } ) );
+    bool                                 alive_after_inner = false;
+    handle.emplace( reg.add_observer(
+        [&, token = std::move( token )]( const result& r )
+        {
+            ++calls;
+            if( r.name == "outer" )
+            {
+                static_cast<void>( reg.run( inner.id() ) );
+                alive_after_inner = !watch.expired();
+            }
+            else
+            {
+                handle.reset(); // this thread is in two passes that hold it
+            }
+        }
+    ) );
+
+    static_cast<void>( reg.run( outer.id() ) );
+
+    CHECK( calls == 2 );
+    CHECK( alive_after_inner );
+    CHECK( watch.expired() );
+    static_cast<void>( reg.run( outer.id() ) );
+    CHECK( calls == 2 );
+}
+
+TEST_CASE( "17.3 remove from another thread waits for the rule's observers to finish" )
+{
+    registry          reg;
+    std::atomic<bool> entered { false };
+    std::atomic<bool> release { false };
+    std::atomic<bool> returned { false };
+    bool              observer_done_by_then = false;
+    std::atomic<bool> observer_done { false };
+
+    const registration          a        = add_rule( reg, make_rule( "a", [] { return true; } ) );
+    const rule_id               id       = a.id();
+    const observer_registration watching = reg.add_observer(
+        [&]( const result& )
+        {
+            entered = true;
+            static_cast<void>( wait_for( release ) );
+            observer_done = true;
+        }
+    );
+
+    std::thread runner( [&] { static_cast<void>( reg.run( id ) ); } );
+    const bool  started = wait_for( entered );
+    std::thread remover(
+        [&]
+        {
+            static_cast<void>( reg.remove( id ) );
+            observer_done_by_then = observer_done.load();
+            returned              = true;
+        }
+    );
+    std::this_thread::sleep_for( 20ms );
+    const bool returned_early = returned.load();
+
+    release = true;
+    runner.join();
+    remover.join();
+
+    CHECK( started );
+    CHECK_FALSE( returned_early );
+    CHECK( observer_done_by_then );
+}
+
+TEST_CASE( "17.2 observer registrations created, released and destroyed while other threads run rules" )
+{
+    constexpr int runners = 3;
+    constexpr int churns  = 300;
+
+    // owned here, not by the observers, so a call after removal can be seen rather than crash
+    struct watched
+    {
+        std::atomic<bool> removed { false };
+        std::atomic<int>  calls { 0 };
+    };
+
+    registry                  reg;
+    std::atomic<bool>         stop { false };
+    std::atomic<int>          late_calls { 0 };
+    std::vector<registration> rules;
+    for( int i = 0; i < 4; ++i )
+    {
+        rules.push_back( add_rule( reg, make_rule( "r" + std::to_string( i ), [] { return true; } ) ) );
+    }
+    std::vector<std::unique_ptr<watched>> states;
+    states.reserve( churns );
+
+    {
+        std::vector<std::jthread> threads;
+        for( int t = 0; t < runners; ++t )
+        {
+            threads.emplace_back(
+                [&]
+                {
+                    while( !stop )
+                    {
+                        static_cast<void>( reg.run_all() );
+                    }
+                }
+            );
+        }
+        threads.emplace_back(
+            [&]
+            {
+                for( int i = 0; i < churns; ++i )
+                {
+                    states.push_back( std::make_unique<watched>() );
+                    watched* w      = states.back().get();
+                    auto     handle = reg.add_observer(
+                        [w, &late_calls]( const result& )
+                        {
+                            ++w->calls;
+                            if( w->removed )
+                            {
+                                ++late_calls;
+                            }
+                        }
+                    );
+                    if( i % 10 == 0 )
+                    {
+                        handle.release(); // stays until the registry goes; never marked removed
+                        continue;
+                    }
+                    std::this_thread::yield();
+                    {
+                        const observer_registration dying = std::move( handle );
+                    }
+                    w->removed = true;
+                }
+                stop = true;
+            }
+        );
+        threads.emplace_back(
+            [&]
+            {
+                // an observer that removes itself on its first call, from whichever thread gets there
+                for( int i = 0; i < 50 && !stop; ++i )
+                {
+                    auto once  = std::make_shared<std::optional<observer_registration>>();
+                    auto done  = std::make_shared<std::atomic<bool>>( false );
+                    auto ready = std::make_shared<std::atomic<bool>>( false ); // set once the handle is stored
+                    once->emplace( reg.add_observer(
+                        [once, done, ready]( const result& )
+                        {
+                            if( ready->load() && !done->exchange( true ) )
+                            {
+                                once->reset();
+                            }
+                        }
+                    ) );
+                    *ready = true;
+                    static_cast<void>( eventually( [&] { return done->load() || stop.load(); } ) );
+                    if( !done->exchange( true ) ) // nobody called it in time: remove it from here instead
+                    {
+                        once->reset();
+                    }
+                }
+            }
+        );
+    }
+
+    CHECK( late_calls == 0 );
+    int called = 0;
+    for( const auto& w : states )
+    {
+        called += w->calls > 0 ? 1 : 0;
+    }
+    CHECK( called > 0 );
 }

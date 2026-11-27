@@ -109,6 +109,27 @@ int main()
             }
         );
 
+        for( const std::size_t observers : { std::size_t { 1 }, std::size_t { 10 } } )
+        {
+            std::size_t                                    notified = 0;
+            std::vector<watchtower::observer_registration> watching;
+            for( std::size_t i = 0; i < observers; ++i )
+            {
+                watching.push_back( reg.add_observer( [&notified]( const watchtower::result& ) { ++notified; } ) );
+            }
+            measure(
+                observers == 1 ? "run, trivial check, 1 observer" : "run, trivial check, 10 observers",
+                runs,
+                [&]
+                {
+                    for( std::size_t i = 0; i < runs; ++i )
+                    {
+                        static_cast<void>( reg.run( id ) );
+                    }
+                }
+            );
+        }
+
         constexpr std::size_t threads = 4;
         measure(
             "run, 4 threads on one rule",

@@ -17,7 +17,8 @@ health_monitor::health_monitor(
     : checks_( checks ),
       schedule_( checks ),
       interval_( interval ),
-      started_( std::chrono::steady_clock::now() )
+      started_( std::chrono::steady_clock::now() ),
+      watching_( checks.add_observer( [this]( const watchtower::result& r ) { on_result( r ); } ) )
 {
     for( const watchtower::rule_status& status : checks_.snapshot() )
     {
@@ -33,29 +34,32 @@ void health_monitor::watch( const std::stop_token& stop )
 {
     while( !stop.stop_requested() )
     {
-        for( const watchtower::result& r : schedule_.poll( std::chrono::steady_clock::now() ) )
-        {
-            const auto previous = last_.find( r.name );
-            if( previous != last_.end() && previous->second != r.outcome )
-            {
-                const auto             elapsed = std::chrono::steady_clock::now() - started_;
-                const auto             ms      = std::chrono::duration_cast<std::chrono::milliseconds>( elapsed ).count();
-                const std::string_view was     = watchtower::to_string( previous->second );
-                const std::string_view now     = watchtower::to_string( r.outcome );
-                std::printf(
-                    "t+%lldms, %.*s -> %.*s:\n",
-                    static_cast<long long>( ms ),
-                    static_cast<int>( was.size() ),
-                    was.data(),
-                    static_cast<int>( now.size() ),
-                    now.data()
-                );
-                std::fputs( watchtower::report( std::span( &r, 1 ), checks_.snapshot() ).c_str(), stdout );
-            }
-            last_[r.name] = r.outcome;
-        }
+        static_cast<void>( schedule_.poll( std::chrono::steady_clock::now() ) ); // on_result sees every result
         std::this_thread::sleep_for( interval_ );
     }
+}
+
+void health_monitor::on_result( const watchtower::result& r )
+{
+    const std::lock_guard lock( last_mutex_ );
+    const auto            previous = last_.find( r.name );
+    if( previous != last_.end() && previous->second != r.outcome )
+    {
+        const auto             elapsed = std::chrono::steady_clock::now() - started_;
+        const auto             ms      = std::chrono::duration_cast<std::chrono::milliseconds>( elapsed ).count();
+        const std::string_view was     = watchtower::to_string( previous->second );
+        const std::string_view now     = watchtower::to_string( r.outcome );
+        std::printf(
+            "t+%lldms, %.*s -> %.*s:\n",
+            static_cast<long long>( ms ),
+            static_cast<int>( was.size() ),
+            was.data(),
+            static_cast<int>( now.size() ),
+            now.data()
+        );
+        std::fputs( watchtower::report( std::span( &r, 1 ), checks_.snapshot() ).c_str(), stdout );
+    }
+    last_[r.name] = r.outcome;
 }
 
 } // namespace warehouse

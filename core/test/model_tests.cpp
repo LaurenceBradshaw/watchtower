@@ -1,6 +1,6 @@
 // Copyright 2026 Laurence Bradshaw
 
-// Model-based test (spec section 26.2, D19, D20): seeded random operation sequences are applied
+// Model-based test (spec section 26.2, D19, D20, D22): seeded random operation sequences are applied
 // to the registry and to a plain reference model, and every returned value is compared.
 // WATCHTOWER_MODEL_SEQUENCES sets the budget; WATCHTOWER_MODEL_SEED replays one sequence.
 #include <watchtower/registry.h>
@@ -18,6 +18,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -176,6 +177,8 @@ public:
               .history_retention = retention_,
               .steady_now        = [this] { return now_; },
               .wall_now          = [this] { return wall_at( now_ ); },
+              .on_observer_error = [this]( const result& r, std::string_view what )
+              { hooked_.emplace_back( r.sequence, std::string( what ) ); },
           } )
     {
         add_self_checks();
@@ -205,6 +208,7 @@ public:
             compare_snapshot();
             compare_history();
             run_self_checks();
+            compare_observed();
             if( failure_.empty() && now_ != model_now_ )
             {
                 failure_ = "the fake clock moved differently from the model";
@@ -379,6 +383,15 @@ private:
         e.duration                             = s.takes;
         model_now_ += s.takes;
         e.sequence = ++model_sequence_;
+        for( const model_observer& o : observers_ )
+        {
+            expected_observed_.emplace_back( o.key, e.sequence ); // the pass is the observers live now, in order
+            if( o.throws )
+            {
+                expected_hooked_.emplace_back( e.sequence, "observer " + std::to_string( o.key ) );
+                ++expected_observer_errors_;
+            }
+        }
         switch( s.kind )
         {
         case step_kind::pass:
@@ -773,7 +786,7 @@ private:
 
     void step_once()
     {
-        switch( pick( 14 ) )
+        switch( pick( 16 ) )
         {
         case 0:
         case 1:
@@ -800,9 +813,98 @@ private:
             return clear_one();
         case 12:
             return clear_everything();
+        case 13:
+            return add_observer();
+        case 14:
+            return drop_or_release_observer();
         default:
             return run_all();
         }
+    }
+
+    void add_observer()
+    {
+        if( observers_.size() >= 4 )
+        {
+            return;
+        }
+        const std::uint64_t key = next_observer_key_++;
+#if defined( __cpp_exceptions )
+        const bool throws = chance( 30 );
+#else
+        bool throws = false; // not const, so the lambda still captures it
+#endif
+        observers_.push_back(
+            { .key    = key,
+              .throws = throws,
+              .handle = reg_.add_observer(
+                  [this, key, throws]( const result& r )
+                  {
+                      observed_.emplace_back( key, r.sequence );
+                      if( throws )
+                      {
+                          throw_from_observer( key );
+                      }
+                  }
+              ) }
+        );
+    }
+
+    // a released observer stays in the pass until the registry goes
+    void drop_or_release_observer()
+    {
+        std::vector<std::size_t> held;
+        for( std::size_t i = 0; i < observers_.size(); ++i )
+        {
+            if( observers_[i].handle )
+            {
+                held.push_back( i );
+            }
+        }
+        if( held.empty() )
+        {
+            return;
+        }
+        const std::size_t i = held[pick( held.size() )];
+        if( chance( 25 ) )
+        {
+            observers_[i].handle->release();
+            observers_[i].handle.reset();
+        }
+        else
+        {
+            observers_.erase( observers_.begin() + static_cast<std::ptrdiff_t>( i ) );
+        }
+    }
+
+    static void throw_from_observer( [[maybe_unused]] std::uint64_t key )
+    {
+#if defined( __cpp_exceptions )
+        throw std::runtime_error( "observer " + std::to_string( key ) );
+#endif
+    }
+
+    void compare_observed()
+    {
+        if( failure_.empty() && observed_ != expected_observed_ )
+        {
+            failure_ = "observers received " + std::to_string( observed_.size() ) + " results, model expects " +
+                       std::to_string( expected_observed_.size() );
+        }
+        if( failure_.empty() && hooked_ != expected_hooked_ )
+        {
+            failure_ = "on_observer_error was called " + std::to_string( hooked_.size() ) + " times, model expects " +
+                       std::to_string( expected_hooked_.size() );
+        }
+        if( failure_.empty() && reg_.observer_error_count() != expected_observer_errors_ )
+        {
+            failure_ = "observer_error_count is " + std::to_string( reg_.observer_error_count() ) + ", model expects " +
+                       std::to_string( expected_observer_errors_ );
+        }
+        observed_.clear();
+        expected_observed_.clear();
+        hooked_.clear();
+        expected_hooked_.clear();
     }
 
     void add()
@@ -1026,20 +1128,34 @@ private:
         compare_batch( got, predict_batch( {} ), "run_all" );
     }
 
-    std::mt19937_64                  random_;
-    std::size_t                      capacity_;
-    watchtower::retention            retention_;
-    steady_clock::time_point         now_ {};
-    steady_clock::time_point         model_now_ {};
-    std::uint64_t                    model_sequence_ = 0;
-    std::string                      failure_;
-    std::vector<rule_id>             retired_;
-    registry                         reg_;
-    std::vector<model_rule>          live_; // after reg_: handles are destroyed before the registry
-    std::vector<rule_status>         latest_;
-    std::vector<std::vector<result>> latest_histories_; // parallel to latest_
-    registry                         checker_;
-    std::vector<registration>        self_checks_;
+    std::mt19937_64          random_;
+    std::size_t              capacity_;
+    watchtower::retention    retention_;
+    steady_clock::time_point now_ {};
+    steady_clock::time_point model_now_ {};
+    std::uint64_t            model_sequence_ = 0;
+    std::string              failure_;
+    std::vector<rule_id>     retired_;
+    registry                 reg_;
+    std::vector<model_rule>  live_; // after reg_: handles are destroyed before the registry
+
+    struct model_observer
+    {
+        std::uint64_t                                    key;
+        bool                                             throws = false;
+        std::optional<watchtower::observer_registration> handle; // empty once released
+    };
+    std::vector<model_observer>                          observers_; // after reg_, like live_
+    std::uint64_t                                        next_observer_key_ = 0;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> observed_;          // observer key, sequence
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> expected_observed_; // as the model predicts
+    std::vector<std::pair<std::uint64_t, std::string>>   hooked_;            // sequence, what
+    std::vector<std::pair<std::uint64_t, std::string>>   expected_hooked_;
+    std::uint64_t                                        expected_observer_errors_ = 0;
+    std::vector<rule_status>                             latest_;
+    std::vector<std::vector<result>>                     latest_histories_; // parallel to latest_
+    registry                                             checker_;
+    std::vector<registration>                            self_checks_;
 };
 
 std::uint64_t environment_number( const char* name, std::uint64_t fallback )

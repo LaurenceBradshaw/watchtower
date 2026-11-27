@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <map>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -14,7 +15,7 @@
 namespace warehouse
 {
 
-// Evaluates the rules in the given categories on a fixed interval and logs each change of outcome.
+// Evaluates the rules in the given categories on a fixed interval, and logs each change of outcome it observes.
 class health_monitor
 {
 public:
@@ -24,13 +25,16 @@ public:
 
 private:
     void watch( const std::stop_token& stop );
+    void on_result( const watchtower::result& r ); // an observer: called on whichever thread recorded r
 
     watchtower::registry&                      checks_;
     watchtower::scheduler                      schedule_; // driven only by thread_ once it starts
     std::chrono::milliseconds                  interval_;
     std::chrono::steady_clock::time_point      started_;
-    std::map<std::string, watchtower::outcome> last_;
-    std::jthread                               thread_; // last: stopped and joined before the rest goes
+    std::mutex                                 last_mutex_;
+    std::map<std::string, watchtower::outcome> last_; // guarded by last_mutex_
+    std::jthread                               thread_;
+    watchtower::observer_registration          watching_; // last: removed before anything on_result uses
 };
 
 } // namespace warehouse

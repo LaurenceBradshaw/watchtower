@@ -1,12 +1,12 @@
 # Watchtower — Runtime Invariant Registry and Diagnostics Specification
 
 **Document status:** Ready for implementation (M0)  
-**Version:** 0.10  
+**Version:** 0.11  
 **Intended audience:** Library maintainers, implementers, reviewers, and prospective contributors  
 **Language baseline:** C++20  
 **Namespace:** `watchtower`  
 **Working repository name:** `watchtower`  
-**Decision record:** [Appendix A](#appendix-a--decision-record) (D1–D16 and the naming decision, made 2026-11-25; D17–D19 made 2026-11-26; D20 and D21 made 2026-11-27)  
+**Decision record:** [Appendix A](#appendix-a--decision-record) (D1–D16 and the naming decision, made 2026-11-25; D17–D19 made 2026-11-26; D20–D22 made 2026-11-27)  
 **Prior-art audit:** [watchtower-prior-art.md](watchtower-prior-art.md)
 
 Conventions: when capitalised, MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as defined in RFC 2119. Code blocks show the shape of the API and its semantics. Exact headers, `noexcept` specifiers and overload sets are implementation details unless the text says otherwise.
@@ -279,7 +279,7 @@ struct registry_options {
     retention   history_retention = retention::all;
     std::function<std::chrono::steady_clock::time_point()> steady_now{};   // empty: steady_clock::now
     std::function<std::chrono::system_clock::time_point()> wall_now{};     // empty: no timestamps
-    std::function<void(std::string_view what)> on_observer_error{};        // optional
+    std::function<void(const result& r, std::string_view what)> on_observer_error{};   // optional
 };
 
 using observer = std::function<void(const result&)>;
@@ -563,13 +563,26 @@ Diagnose callbacks are separate from the check so that expensive descriptions ar
 
 ```cpp
 observer_registration add_observer(observer callback);   // observer = std::function<void(const result&)>
+
+class [[nodiscard]] observer_registration {               // move-only
+public:
+    observer_registration(observer_registration&&) noexcept;
+    observer_registration& operator=(observer_registration&&) noexcept;   // removes the currently held observer first
+    ~observer_registration();                             // removes the observer unless released or moved-from
+    void release() noexcept;                              // detach: the observer stays until the registry is destroyed
+};
 ```
 
 - Observers are registered on the registry and receive every *recorded* result. They are not notified of unrecorded results: `disabled` results and recursion rejections.
 - They run synchronously on the evaluating thread, in registration order, with no registry lock held (§12.1 step 10).
 - When rules run concurrently on different threads (§17.2), observers may be called concurrently. Observer code MUST be safe for that.
 - An observer receives `const result&`. It cannot alter the result.
-- An exception thrown by an observer is caught. It increments `observer_error_count()` and is passed to `registry_options::on_observer_error`, if set. The remaining observers still run, and the result is unaffected.
+- An exception thrown by an observer is caught. It increments `observer_error_count()` and is passed to `registry_options::on_observer_error`, if set, together with the result the observer was handling. The text is `what()` for an exception derived from `std::exception`, and `"unknown exception"` otherwise. The remaining observers still run, and the result is unaffected.
+- An exception thrown by `on_observer_error` itself is caught and dropped. The count has already been incremented.
+- `observer_error_count()` counts for the registry's lifetime. `clear` and `clear_all` do not reset it.
+- **The pass.** The observers that receive a result are the ones registered when step 9 records it. Observers are called in registration order, and that call sequence is the result's *pass*. An observer added during a pass, by a check, an observer or another thread, receives results from the next pass on.
+- **Removal** follows §17.3, with the pass in place of the evaluation. After `~observer_registration` starts, no new pass includes the observer. If passes that include it are running on other threads, the destructor waits for them to finish, including the other observers in them, and the callback is destroyed before it returns. If the calling thread is in such a pass, for example an observer removing itself, the removal is deferred until that pass ends, and the destructor returns immediately.
+- An empty `observer` is a caller bug. Debug builds assert, and other builds never call it.
 - An observer may call any registry operation (§17.1). Re-running the rule that triggered it yields a recursion error (§12.3). An observer may also ask a scheduler to run that rule later.
 - `observer_registration` is move-only and `[[nodiscard]]`. Destroying it removes the observer, with the same wait/defer rules as rule removal (§17.3). `release()` detaches it.
 - Per-rule filtering, thresholds ("report after N consecutive failures") and report-on-change are written inside the observer, using `result` fields and `snapshot()`. The core has no per-rule observer lists.
@@ -625,6 +638,7 @@ public:
 - **Caveats (documented, as for `std::jthread::join`):**
   - A thread that calls `remove` while holding a lock that the rule's callback needs on another thread will deadlock.
   - Two callbacks on different threads that each remove the other's rule while both are running will deadlock, since each `remove` waits for the other evaluation to finish.
+  - The same holds for observers, and the wait covers the whole pass (§16): removing an observer also waits for the observers after it in a pass on another thread.
 
 Lifetime rules:
 
@@ -1350,7 +1364,60 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
 
     Core costs the same as at M2. Measured alternately with a build of the M2 commit, `run_all` at 10,000 rules has a median of 200 ns against M2's 207 ns. The first §19 target, at most 180 ns, was missed by both builds in this session, as at M2's exit. That makes it environmental for now, but the margin has gone in two sessions running, so the target should be looked at again when M5's performance work starts.
 
+### D22 — M4 scope and quality-assurance measures
+
+*Decided 2026-11-27 (§26.10, "M4" row).*
+
+- **Scope.**
+  - Removing an observer waits for whole passes (§16). The observer list is captured in step 9's existing locked section, and the pass ends in step 11's, so notifying observers takes no extra lock. The alternative was a per-observer in-flight count, which would let a removal skip observers not yet reached, but at the cost of two atomic operations per observer per result and a harder protocol to verify.
+  - `on_observer_error` also receives the result, so the hook can say which rule the observer failed on (§11.2).
+  - `observer_registration::release()` returns nothing. A released observer stays registered until the registry is destroyed. There is no observer ID and no `remove_observer`.
+  - Library candidate 3, logging only changes of outcome, needs no library helper. The warehouse example's monitor becomes an observer that does it. "Common observers" helpers remain a §25 extension built on the public API.
+- **Adopted.**
+  - **Observers in the model-based harness (§26.2).** Observers are added, removed and released, some of them throwing. Every recorded result must reach exactly the observers live when it was recorded, in registration order, and `observer_error_count()` must match the model.
+  - **Concurrency and stress tests (§26.3)** under TSan: observer registrations created and destroyed while other threads run rules, removal waiting for passes on other threads, and an observer removing itself.
+  - **Allocation tests (§26.7).** With no observers, a run allocates no more than before. With observers registered, notifying them allocates nothing.
+  - **Benchmarks** for `run` with 0, 1 and 10 observers.
+  - **Carried over from D21:** the MUST audit, the §26.8 API review of the M4 additions, a coverage re-measure and benchmarks at milestone exit, and planted-bug checks of each stage's tests.
+- **Not adopted.** Forced-interleaving hooks (§26.3), which D17 deferred to M4. The removal orderings are reached instead by checks and observers that block on flags, as in the M0 to M3 tests, together with TSan and the stress tests. The ordering D17 left to review still is: the in-flight count is incremented in the same locked section as step 2.
+- **M4 exit review (2026-11-27).**
+  - **MUST audit.** The MUSTs that apply to M4 map to tests, build checks or review:
+    - No lock is held while an observer runs (§12.1, §17.1). Tests have observers call `snapshot`, `history`, `run`, `remove` and `add_observer`.
+    - The registry MUST outlive every `observer_registration` (§17.3). Observer registrations count towards the live handles that the registry's destructor asserts on in debug builds, which is reviewed rather than tested, as for `registration`.
+    - "Observer code MUST be safe" for concurrent calls (§16) is a requirement on users. The warehouse example's observer takes a mutex.
+    - §20 tests 14, 15, 21 and 23 (mutation from observers, observer exceptions, re-running the triggering rule, and `observer_registration` destruction and `release`) are covered by the observer, observer-error and concurrency tests.
+    - `-fno-exceptions`: everything builds and passes, and the observer error count stays 0.
+  - **Orderings guarded by review.** Two orderings can't be forced without the hooks left out above:
+    - The step 2 ordering from D17.
+    - When a pass is the last holder of a replaced observer list, step 11 releases it after unlocking, then relocks to notify `idle_`. Without the relock, a waiting removal can miss its wakeup. The tests pass almost every time without it, so it is checked by review.
+  - **API review (§26.8)** of `observer`, `observer_registration`, `add_observer`, `observer_error_count` and `on_observer_error`:
+    - `observer_registration` is `[[nodiscard]]` (with a diagnostics test), move-only with `noexcept` moves, not default-constructible, and `release()` is `noexcept`.
+    - `add_observer` and `observer_error_count` are `[[nodiscard]]`, and the count is `const noexcept`.
+    - `on_observer_error` is the last member of `registry_options`, so existing designated initialisers stay valid.
+    - The private `remove_observer` is `noexcept` but allocates the new list, so running out of memory there terminates, as it already does in rule removal.
+    - The §25 extensions stay open: observer helpers are plain observers, and concurrent observer calls were already allowed.
+    - No public change came out of the review. Internally, the pass marks lost an owner field, because an observer entry belongs to one registry's lists. A test checks that removing another registry's observer from inside a pass still waits.
+  - **Coverage**, llvm-cov, core over the core and scheduler suites together: 97.9% of lines and 96.4% of branches, against 97.9% and 96.8% at M3. The new gaps are two guards in observer removal that a live `observer_registration` can't reach. The scheduler stays at 100%.
+  - **Benchmarks**, clang-18 release under WSL2, medians of 12 runs alternating with a build of the M3 commit:
+
+    | Case | M3, ns | M4, ns |
+    |---|---|---|
+    | `run`, trivial check | 76 | 76 |
+    | `run`, trivial check, 1 observer | | 79 |
+    | `run`, trivial check, 10 observers | | 98 |
+    | `run_all`, 10 rules, per rule | 94 | 93 |
+    | `run_all`, 10,000 rules, per rule | 179 | 194 |
+
+    An observer costs about 2 ns per call, and a run with none costs the same as before. At 10,000 rules M4's median is 8% higher, but the ranges overlap almost entirely (165 to 209 ns against 168 to 231 ns). With no observers, the only work M4 adds per rule is copying and moving an empty `shared_ptr`. The first §19 target, at most 180 ns, was met by the M3 build and missed by M4 in this session, so it remains the item to look at when M5's performance work starts.
+
 ---
+
+## Changes in 0.11
+
+- Added D22, the M4 scope and quality-assurance measures, and the M4 exit review.
+- §11.2: `on_observer_error` receives the result as well as the exception text.
+- §16: the `observer_registration` declaration, the pass and when it is captured, observer removal, what an observer error passes to the hook, a throwing hook, the error count's lifetime, and empty observers.
+- §17.3: the deadlock caveat covers observers.
 
 ## Changes in 0.10
 

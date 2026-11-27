@@ -82,12 +82,60 @@ enum class retention
     non_pass
 };
 
+using observer = std::function<void( const result& )>;
+
+class [[nodiscard]] observer_registration
+{
+public:
+    observer_registration( observer_registration&& other ) noexcept
+        : owner_( std::exchange( other.owner_, nullptr ) ),
+          key_( other.key_ )
+    {
+    }
+
+    observer_registration& operator=( observer_registration&& other ) noexcept
+    {
+        if( this != &other )
+        {
+            drop();
+            owner_ = std::exchange( other.owner_, nullptr );
+            key_   = other.key_;
+        }
+        return *this;
+    }
+
+    observer_registration( const observer_registration& )            = delete;
+    observer_registration& operator=( const observer_registration& ) = delete;
+
+    ~observer_registration()
+    {
+        drop();
+    }
+
+    void release() noexcept; // detach: the observer stays until the registry is destroyed
+
+private:
+    observer_registration( registry& owner, std::uint64_t key )
+        : owner_( &owner ),
+          key_( key )
+    {
+    }
+
+    void drop() noexcept;
+
+    friend class registry;
+
+    registry*     owner_ = nullptr;
+    std::uint64_t key_   = 0;
+};
+
 struct registry_options
 {
-    std::size_t                                            history_capacity  = 32; // per rule; 0 disables history
-    retention                                              history_retention = retention::all;
-    std::function<std::chrono::steady_clock::time_point()> steady_now {};
-    std::function<std::chrono::system_clock::time_point()> wall_now {};
+    std::size_t                                                   history_capacity  = 32; // per rule; 0 disables history
+    retention                                                     history_retention = retention::all;
+    std::function<std::chrono::steady_clock::time_point()>        steady_now {};
+    std::function<std::chrono::system_clock::time_point()>        wall_now {};
+    std::function<void( const result& r, std::string_view what )> on_observer_error {};
 };
 
 class scheduler;
@@ -116,6 +164,9 @@ public:
     expected<std::vector<result>>          history( rule_id id ) const; // oldest first
     expected<void>                         clear( rule_id id );
     void                                   clear_all();
+
+    [[nodiscard]] observer_registration add_observer( observer callback );
+    [[nodiscard]] std::uint64_t         observer_error_count() const noexcept;
 
     expected<result>    run( rule_id id );
     std::vector<result> run_category( std::string_view category );
@@ -182,7 +233,20 @@ private:
     };
     selection select_enabled( std::span<const rule_id> wanted ) const;
 
+    struct observer_entry
+    {
+        observer      callback;
+        std::uint64_t key = 0;
+    };
+    // replaced, never changed in place, so a pass can hold its copy without the lock (section 16)
+    using observer_list = std::vector<std::shared_ptr<observer_entry>>;
+
+    void        remove_observer( std::uint64_t key ) noexcept;
+    static bool in_pass_on_this_thread( const std::shared_ptr<observer_entry>& observed );
+    void        notify( const observer& callback, const result& r );
+
     friend class registration;
+    friend class observer_registration;
     friend class scheduler;
 
     mutable std::mutex      mutex_;
@@ -197,6 +261,10 @@ private:
 
     std::uint64_t sequence_counter_ = 0;
     std::uint64_t registrations_    = 0;
+
+    std::shared_ptr<const observer_list> observers_; // empty when there are none
+    std::uint64_t                        observer_keys_ = 0;
+    std::atomic<std::uint64_t>           observer_errors_ { 0 };
 };
 
 } // namespace watchtower

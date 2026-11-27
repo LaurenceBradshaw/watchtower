@@ -1,4 +1,4 @@
-# Warehouse: Watchtower at M3
+# Warehouse: Watchtower at M4
 
 A small order-fulfilment service. Customers place orders, worker threads take payment and ship them, a sweep redelivers orders whose worker seems to have died, and a health monitor evaluates the invariants on a schedule while the work goes on. After the shift, customer service accepts a return and the books are reconciled.
 
@@ -14,7 +14,7 @@ The service is everything except `main.cpp`, which only drives it: it plays the 
 | `orders.*` | The order ledger and work queue, with the statistics shown on the dashboard |
 | `payments.h` | The client for the payment provider's API |
 | `fulfilment.*` | Worker threads that charge and ship orders, and the redelivery sweep |
-| `health_monitor.*` | Puts the inventory, payments and orders invariants on a `watchtower::scheduler` period, polls it, and logs each change of outcome |
+| `health_monitor.*` | Puts the inventory, payments and orders invariants on a `watchtower::scheduler` period and polls it, and an observer logs each change of outcome |
 | `reconciliation.*` | The end-of-day check that inventory and the order book agree |
 
 ## Running it
@@ -109,5 +109,4 @@ The dashboard is visibly wrong: more orders shipped or failed than were placed. 
 - **Category runs.** The end-of-shift report runs the monitored categories, leaving reconciliation to report on its own.
 - **Wall-clock timestamps.** The registry is given `std::chrono::system_clock::now`, so every result carries `started_at`.
 - **The text reporter.** Every log line comes from `watchtower::report`, given the results and a `snapshot()`, so each result shows its failure count and streak (section 15).
-
-The health monitor logs only changes of outcome, which is the job observers will do from M4.
+- **Observers.** The health monitor's thread only polls the scheduler. An observer registered with `add_observer` receives every recorded result, on whichever thread recorded it, and logs the changes of outcome, so it guards its map with a mutex (section 16). Its `observer_registration` is the monitor's last member, so the observer is removed, after any pass still running it, before the state it uses is destroyed.

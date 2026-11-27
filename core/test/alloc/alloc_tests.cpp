@@ -162,9 +162,19 @@ namespace
 {
 
 // run allocations beyond what the check itself allocates; any history copy shows up here
-std::size_t allocations_beyond_the_check( watchtower::registry_options options, watchtower::verdict ( *make )() )
+// observers are registered first, and the first `removed` of them removed again, so the list has been replaced
+std::size_t allocations_beyond_the_check(
+    watchtower::registry_options options, watchtower::verdict ( *make )(), std::size_t observers = 0, std::size_t removed = 0
+)
 {
-    registry    reg( std::move( options ) );
+    registry                                       reg( std::move( options ) );
+    std::size_t                                    notified = 0;
+    std::vector<watchtower::observer_registration> watching;
+    for( std::size_t i = 0; i < observers; ++i )
+    {
+        watching.push_back( reg.add_observer( [&notified]( const watchtower::result& ) { ++notified; } ) );
+    }
+    watching.erase( watching.begin(), watching.begin() + static_cast<std::ptrdiff_t>( removed ) );
     std::size_t in_check = 0;
     auto        added    = reg.add(
         { .name = "r",
@@ -182,7 +192,9 @@ std::size_t allocations_beyond_the_check( watchtower::registry_options options, 
 
     static_cast<void>( reg.run( handle.id() ) ); // warm up per-thread state
     in_check                = 0;
+    notified                = 0;
     const std::size_t total = allocations_during( [&] { static_cast<void>( reg.run( handle.id() ) ); } );
+    REQUIRE( notified == observers - removed );
     return total - in_check;
 }
 
@@ -210,4 +222,44 @@ TEST_CASE( "14 with capacity 0 a run allocates only what its check allocates, so
 
     // the same run with history on pays for the copy, so the measurement can see one
     CHECK( allocations_beyond_the_check( { .history_capacity = 32 }, heavy_failure ) > 0 );
+}
+
+TEST_CASE( "16 notifying observers allocates nothing" )
+{
+    for( const std::size_t observers : { std::size_t { 1 }, std::size_t { 10 } } )
+    {
+        CAPTURE( observers );
+        CHECK( allocations_beyond_the_check( { .history_capacity = 0 }, heavy_failure, observers ) == 0 );
+        CHECK( allocations_beyond_the_check( { .history_capacity = 0 }, heavy_pass, observers ) == 0 );
+    }
+    // after removals, the pass is a replaced list
+    CHECK( allocations_beyond_the_check( { .history_capacity = 0 }, heavy_failure, 3, 1 ) == 0 );
+    CHECK( allocations_beyond_the_check( { .history_capacity = 0 }, heavy_failure, 3, 3 ) == 0 );
+}
+
+TEST_CASE( "16 live allocations stay flat with observers once every rule's history is full" )
+{
+    registry                                       reg;
+    std::vector<registration>                      handles;
+    std::size_t                                    notified = 0;
+    std::vector<watchtower::observer_registration> watching;
+    for( int i = 0; i < 4; ++i )
+    {
+        auto added = reg.add( { .name = "r" + std::to_string( i ), .check = heavy_failure } );
+        REQUIRE( added.has_value() );
+        handles.push_back( std::move( added ).value() );
+        watching.push_back( reg.add_observer( [&notified]( const watchtower::result& ) { ++notified; } ) );
+    }
+
+    for( int i = 0; i < 64; ++i )
+    {
+        static_cast<void>( reg.run_all() );
+    }
+    const std::size_t full = live.load();
+    for( int i = 0; i < 200; ++i )
+    {
+        static_cast<void>( reg.run_all() );
+        REQUIRE( live.load() == full );
+    }
+    CHECK( notified == 4 * 4 * 264 );
 }

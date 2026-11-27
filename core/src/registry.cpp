@@ -55,6 +55,27 @@ public:
     }
 };
 
+// observer lists of the passes running on this thread, innermost last; the list type is private, hence void.
+// An entry belongs to one registry's lists, so no owner is needed to tell registries apart.
+thread_local std::vector<const void*> passes_here;
+
+class pass_guard
+{
+public:
+    explicit pass_guard( const void* observers )
+    {
+        passes_here.push_back( observers );
+    }
+
+    pass_guard( const pass_guard& )            = delete;
+    pass_guard& operator=( const pass_guard& ) = delete;
+
+    ~pass_guard()
+    {
+        passes_here.pop_back();
+    }
+};
+
 template <typename F>
 class scope_exit
 {
@@ -100,6 +121,25 @@ bool is_valid_category( std::string_view category )
 {
     return category.empty() || is_valid_name( category );
 }
+
+#if defined( __cpp_exceptions )
+// call only inside a catch block (section 12.2)
+std::string current_exception_text()
+{
+    try
+    {
+        throw;
+    }
+    catch( const std::exception& thrown )
+    {
+        return thrown.what();
+    }
+    catch( ... )
+    {
+        return "unknown exception";
+    }
+}
+#endif
 
 // aggregates count every recorded result; history keeps only what the options ask for (section 14)
 bool is_kept_in_history( const registry_options& options, outcome o )
@@ -359,18 +399,39 @@ expected<result> registry::run( rule_id id )
         evaluating = slots_[id.index_].entry_;
         ++evaluating->in_flight_;
     }
+    std::shared_ptr<const observer_list> pass; // the observers for this result, captured in step 9
+
     // ends the evaluation on every path, so a waiting remove is never stranded
     const scope_exit finish_evaluation(
-        [this, &evaluating]
+        [this, &evaluating, &pass]
         {
-            const std::lock_guard lock( mutex_ );
-            --evaluating->in_flight_;
-            // a waiting remover then holds the last reference, so the definition is freed before remove returns
-            if( evaluating.use_count() > 1 )
+            std::shared_ptr<const observer_list> last_holder;
             {
-                evaluating.reset();
+                const std::lock_guard lock( mutex_ );
+                // the last holder of a replaced list may destroy removed observers, which must not happen under the lock
+                if( pass.use_count() > 1 )
+                {
+                    pass.reset();
+                }
+                else
+                {
+                    last_holder = std::move( pass );
+                }
+                --evaluating->in_flight_;
+                // a waiting remover then holds the last reference, so the definition is freed before remove returns
+                if( evaluating.use_count() > 1 )
+                {
+                    evaluating.reset();
+                }
+                idle_.notify_all();
             }
-            idle_.notify_all();
+            if( last_holder )
+            {
+                last_holder.reset();
+                // under the lock, so a remover cannot check the count between the release and this wakeup
+                const std::lock_guard lock( mutex_ );
+                idle_.notify_all();
+            }
         }
     );
     const in_flight_guard guard( { this, evaluating.get() } );
@@ -387,15 +448,10 @@ expected<result> registry::run( rule_id id )
         v = evaluating->definition_.check();
 #if defined( __cpp_exceptions )
     }
-    catch( const std::exception& thrown )
-    {
-        v         = verdict::error( "check threw an exception" );
-        exception = thrown.what();
-    }
     catch( ... )
     {
         v         = verdict::error( "check threw an exception" );
-        exception = "unknown exception";
+        exception = current_exception_text();
     }
 #endif
 
@@ -425,13 +481,9 @@ expected<result> registry::run( rule_id id )
             r.diagnostics = evaluating->definition_.diagnose();
 #if defined( __cpp_exceptions )
         }
-        catch( const std::exception& thrown )
-        {
-            r.diagnostics_error = thrown.what();
-        }
         catch( ... )
         {
-            r.diagnostics_error = "unknown exception";
+            r.diagnostics_error = current_exception_text();
         }
 #endif
     }
@@ -439,6 +491,7 @@ expected<result> registry::run( rule_id id )
     {
         const std::lock_guard lock( mutex_ );
         r.sequence = ++sequence_counter_;
+        pass       = observers_;
 
         aggregates& a = evaluating->aggregates_;
         ++a.evaluations;
@@ -473,7 +526,111 @@ expected<result> registry::run( rule_id id )
             }
         }
     }
+
+    if( pass )
+    {
+        const pass_guard marked( pass.get() );
+        for( const std::shared_ptr<observer_entry>& o : *pass )
+        {
+            if( o->callback )
+            {
+                notify( o->callback, r );
+            }
+        }
+    }
     return r;
+}
+
+observer_registration registry::add_observer( observer callback )
+{
+    assert( callback ); // an empty observer is a caller bug (section 16)
+    auto added = std::make_shared<observer_entry>( observer_entry { .callback = std::move( callback ) } );
+
+    const std::lock_guard lock( mutex_ );
+    auto next = observers_ ? std::make_shared<observer_list>( *observers_ ) : std::make_shared<observer_list>();
+    next->push_back( added );
+    added->key = ++observer_keys_;
+    observers_ = std::move( next );
+    live_handles_ += 1;
+    return observer_registration( *this, added->key );
+}
+
+std::uint64_t registry::observer_error_count() const noexcept
+{
+    return observer_errors_.load( std::memory_order_relaxed );
+}
+
+// an observer's exception is counted and reported, and never reaches the caller or changes the result (section 16)
+void registry::notify( const observer& callback, const result& r )
+{
+#if defined( __cpp_exceptions )
+    try
+    {
+#endif
+        callback( r );
+#if defined( __cpp_exceptions )
+    }
+    catch( ... )
+    {
+        const std::string what = current_exception_text();
+        observer_errors_.fetch_add( 1, std::memory_order_relaxed );
+        if( options_.on_observer_error )
+        {
+            try
+            {
+                options_.on_observer_error( r, what );
+            }
+            // NOLINTNEXTLINE(bugprone-empty-catch): section 16 drops a throwing hook; the error is already counted
+            catch( ... )
+            {
+            }
+        }
+    }
+#endif
+}
+
+void registry::remove_observer( std::uint64_t key ) noexcept
+{
+    std::shared_ptr<observer_entry> removed; // destroyed after the lock is released, once no other pass holds it
+    std::unique_lock                lock( mutex_ );
+    if( !observers_ )
+    {
+        return;
+    }
+    auto next = std::make_shared<observer_list>();
+    next->reserve( observers_->size() );
+    for( const std::shared_ptr<observer_entry>& o : *observers_ )
+    {
+        if( o->key == key )
+        {
+            removed = o;
+        }
+        else
+        {
+            next->push_back( o );
+        }
+    }
+    // the old list's other entries are all in the new one, so letting it go destroys nothing
+    observers_ = std::move( next );
+
+    // a pass on this thread holds it, so waiting would never end: it goes when that pass ends (section 16)
+    if( !removed || in_pass_on_this_thread( removed ) )
+    {
+        return;
+    }
+    idle_.wait( lock, [&removed] { return removed.use_count() == 1; } );
+}
+
+bool registry::in_pass_on_this_thread( const std::shared_ptr<observer_entry>& observed )
+{
+    return std::ranges::any_of(
+        passes_here,
+        [&observed]( const void* observers )
+        {
+            const auto& list = *static_cast<const observer_list*>( observers );
+            return std::ranges::find( list, observed ) != list.end();
+        }
+    );
 }
 
 // checks may add or remove rules, so run from a snapshot rather than walking order_
@@ -612,6 +769,23 @@ void registration::drop() noexcept
         owner_->live_handles_ -= 1;
         static_cast<void>( owner_->unlink_and_wait( id_ ) ); // an already-removed rule is fine
         owner_ = nullptr;
+    }
+}
+
+void observer_registration::release() noexcept
+{
+    if( registry* owner = std::exchange( owner_, nullptr ) )
+    {
+        owner->live_handles_ -= 1;
+    }
+}
+
+void observer_registration::drop() noexcept
+{
+    if( registry* owner = std::exchange( owner_, nullptr ) )
+    {
+        owner->live_handles_ -= 1;
+        owner->remove_observer( key_ );
     }
 }
 

@@ -12,6 +12,7 @@
 
 #include <chrono>
 #include <functional>
+#include <string_view>
 #include <utility>
 
 namespace
@@ -26,8 +27,14 @@ namespace
         .history_retention = watchtower::retention::non_pass,
         .steady_now        = [] { return std::chrono::steady_clock::now(); },
         .wall_now          = [] { return std::chrono::system_clock::now(); },
+        .on_observer_error = []( const watchtower::result&, std::string_view ) {},
     } );
     configured.clear_all();
+
+    watchtower::observer_registration watching = configured.add_observer( []( const watchtower::result& ) {} );
+    watchtower::observer_registration moved    = std::move( watching );
+    moved.release();
+    static_cast<void>( configured.observer_error_count() );
 
     auto added = reg.add( { .name = "net.limit", .check = [] { return true; } } );
     if( !added )
