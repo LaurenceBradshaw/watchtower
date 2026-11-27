@@ -150,7 +150,7 @@ Targets (§22):
 | `watchtower::core` | Components 1–5 |
 | `watchtower::scheduler` | Component 6. Depends on core. |
 | `watchtower::json` | JSON output (§15). Depends on core, and on nothing else. |
-| Later integrations (M5) | Example observer integrations. Each is a separate target and never part of core. |
+| Integration examples (M5) | Observers in `examples/integrations/`, and snippets in the user guide (D23). They are not packaged targets. |
 
 The registry MUST NOT require a scheduler. Applications can call `run` directly.
 
@@ -776,6 +776,8 @@ MSVC and Windows CI are added in M6 (§23). Further quality-assurance measures t
 
 ## 21. Documentation
 
+The user guide is [guide.md](guide.md) (D23). It covers:
+
 - Quick-start rule registration, using `registration` as the last data member.
 - Rule result, outcome and severity semantics.
 - Runtime enable/disable.
@@ -794,7 +796,7 @@ MSVC and Windows CI are added in M6 (§23). Further quality-assurance measures t
 |---|---|
 | Library form | Compiled library. Static by default; honours `BUILD_SHARED_LIBS`. |
 | Build system | CMake ≥ 3.24 and `CMakePresets.json` (Ninja). The presets use the vcpkg toolchain; the CMake project itself does not require vcpkg. |
-| Targets | `watchtower::core`, `watchtower::scheduler` and `watchtower::json`. Integrations are separate targets (§8). |
+| Targets | `watchtower::core`, `watchtower::scheduler` and `watchtower::json`. Integrations are examples, not targets (§8). |
 | Dependencies | Every Watchtower target: the C++ standard library only (core by LOCKED-3, the others by D23). Tests: doctest, and nlohmann-json to parse the JSON target's output, through the vcpkg manifest's `tests` feature. |
 | Compilers (initial) | GCC 11+ and Clang 14+ on Linux. Primary development is on WSL. |
 | Windows / MSVC | MSVC 19.30+ (VS 2022) support and CI are their own milestone, M6 |
@@ -815,8 +817,8 @@ watchtower/
 ├── .githooks/pre-commit  the CI gate (D17)
 ├── cmake/                the package config file (D23)
 ├── json/                 watchtower::json, with the same shape as core (D23)
-├── docs/                 this specification and the prior-art audit
-├── examples/             example applications, built when Watchtower is the top-level project
+├── docs/                 this specification, the prior-art audit and the user guide
+├── examples/             the warehouse application and the integration observers, built when Watchtower is the top-level project
 ├── test/package/         packaging smoke tests: a consumer project and the script that drives it (D23)
 └── core/                 watchtower::core
     ├── CMakeLists.txt
@@ -829,7 +831,6 @@ watchtower/
 ```
 
 - `scheduler/` is added in M3 with the same shape.
-- Integration targets (M5) each get their own directory, as `json/` does.
 - Windows presets are added in M6.
 
 **Build options** (all prefixed `WATCHTOWER_`):
@@ -1524,6 +1525,29 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
     - `last_outcome` written as `null`
   - **API review (§26.8)** of `json::report` and `json::line`. Both are `[[nodiscard]]`, take their input by `const` span or reference, and are not `noexcept`, since both allocate. `report` has the text reporter's signature in its own namespace. A future `degraded` outcome (§25) would reach the output through `to_string`, needing no writer change. Nothing changed.
   - **Done (2026-11-27).** Every gate step passes, and the 16 JSON test cases make 3,015 assertions.
+- **Integration examples and the user guide (stage 5, §8, §21).**
+  - **Not targets.** §8 planned each integration as a separate target. An OpenTelemetry, Prometheus or gRPC target would put that library in vcpkg and in every gate preset, for an observer of about ten lines that calls the other library's API. Integrations are instead:
+    - two observers in `examples/integrations/`, using only the standard library, built and tested in the gate
+    - snippets in the user guide for metrics (prometheus-cpp, with a note for OpenTelemetry) and gRPC health, which are not compiled
+  - **The observers.**
+    - `json_lines(std::ostream&)` writes `json::line` and a newline for each result. It formats outside its lock and writes under a mutex shared by the observer's copies.
+    - `after_consecutive_failures(n, notify)` calls `notify` once when a rule's run of consecutive non-pass results reaches `n`, and again only after a pass. It counts per `rule_id` itself, because `snapshot()` on every result would copy every rule's status. Its count can therefore differ from `failure_streak` after `clear`. It calls `notify` with no lock held.
+  - **On-change notification** is already the warehouse's `health_monitor` (D22), so the guide points there.
+  - **The user guide** is `docs/guide.md`, covering the §21 list. It includes the registration idiom and the `value()` caveat from library candidate 7, and the scheduler thread recipe from candidate 5.
+  - **Builds without exceptions.** The integration example builds in every preset, including no-exceptions. The warehouse still needs exceptions.
+  - **Adopted for testing:**
+    - `json_lines`: the exact output against `json::line`, nothing for unrecorded results, and whole lines when four threads run rules at once
+    - `after_consecutive_failures`: the result that reaches `n`, re-arming on a pass, errors counting, a streak per rule, `n == 1`, a `notify` that runs another rule (which deadlocks if a lock is held; the test has a 60 s timeout), and exact counts with four threads
+    - the example program runs as a test
+  - **Planted-bug checks.** Each of these was caught in a reference build:
+    - `json_lines` without its mutex (tsan) or without the newline
+    - `>=` for `==` at the threshold
+    - no reset on a pass
+    - errors resetting the count
+    - one count for all rules
+    - `notify` called under the lock
+    - the count's map without its mutex (tsan)
+  - **Done (2026-11-27).** Every gate step passes. The integration tests and the example run in all five presets, including no-exceptions.
  the gate, a §26.8 API review of any public addition, the MUST audit, a coverage re-measure and benchmarks at milestone exit, and planted-bug checks of each stage's tests.
 
 ---
@@ -1534,6 +1558,7 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
 - §10.2 and §25: `context_value` is a class that converts from strings, `bool` and numbers.
 - §22 and §22.1: packaging, the `cmake/` directory and the smoke tests.
 - §8, §15, §22 and §22.1: the `watchtower::json` target and JSON schema version 1, and nlohmann-json as a test-only dependency.
+- §8, §21, §22 and §22.1: integrations are examples in `examples/integrations/` and the user guide, `docs/guide.md`, rather than targets.
 
 ## Changes in 0.11
 
