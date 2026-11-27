@@ -4,6 +4,7 @@
 #include <watchtower/expected.h>
 #include <watchtower/result.h>
 #include <watchtower/rule.h>
+#include <watchtower/rule_status.h>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -100,16 +101,42 @@ public:
     expected<void>                       disable( rule_id id );
     expected<void>                       remove( rule_id id );
 
+    [[nodiscard]] std::vector<rule_status> snapshot() const;
+    expected<std::vector<result>>          history( rule_id id ) const; // oldest first
+
     expected<result>    run( rule_id id );
     std::vector<result> run_category( std::string_view category );
     std::vector<result> run_all();
 
 private:
+    struct aggregates
+    {
+        std::uint64_t evaluations    = 0;
+        std::uint64_t passes         = 0;
+        std::uint64_t failures       = 0;
+        std::uint64_t errors         = 0;
+        std::uint64_t failure_streak = 0;
+
+        std::optional<outcome>                               last_outcome {};
+        std::optional<std::chrono::steady_clock::time_point> last_evaluated {};
+        std::optional<std::chrono::steady_clock::time_point> last_passed {};
+        std::optional<std::chrono::steady_clock::time_point> last_failed {};
+
+        std::chrono::nanoseconds max_duration { 0 };
+        std::chrono::nanoseconds total_duration { 0 };
+    };
+
     struct entry
     {
         rule        definition_;
         std::size_t in_flight_ = 0; // guarded by mutex_
+        aggregates  aggregates_ {}; // guarded by mutex_
+
+        std::vector<result> history_ {};       // ring of recorded results, guarded by mutex_
+        std::size_t         history_next_ = 0; // where the next result goes once the ring is full
     };
+
+    static constexpr std::size_t history_capacity = 32; // D19: configurable in M2
 
     struct slot
     {
@@ -117,7 +144,7 @@ private:
         std::shared_ptr<entry> entry_;
     };
 
-    entry*                                               resolve( rule_id id );
+    entry*                                               resolve( rule_id id ) const;
     bool                                                 unlink_and_wait( rule_id id ) noexcept;
     static error                                         unknown( std::string_view operation, rule_id id );
     std::chrono::steady_clock::time_point                steady_now() const;

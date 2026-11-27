@@ -6,6 +6,8 @@
 #include <watchtower/registry.h>
 #include <watchtower/result.h>
 #include <watchtower/rule.h>
+#include <watchtower/rule_status.h>
+#include <watchtower/text_reporter.h>
 #include <watchtower/verdict.h>
 
 #include <chrono>
@@ -44,12 +46,17 @@ namespace
     const watchtower::result r { .name = "x", .outcome = watchtower::outcome::pass };
     static_cast<void>( r );
 
+    const watchtower::rule_status status { .name = "x", .evaluations = 2, .total_duration = std::chrono::nanoseconds( 4 ) };
+    static_cast<void>( status.mean_duration() );
+
     if( const auto ran = reg.run( handle.id() ); ran.has_value() && ran->outcome == watchtower::outcome::fail )
     {
         static_cast<void>( watchtower::to_string( ran->message ) );
     }
     static_cast<void>( reg.run_category( "net" ) );
-    static_cast<void>( reg.run_all() );
+    static_cast<void>( watchtower::report( reg.run_all(), reg.snapshot() ) );
+    static_cast<void>( watchtower::to_string( watchtower::outcome::pass ) );
+    static_cast<void>( watchtower::to_string( watchtower::severity::info ) );
     static_cast<void>( reg.find( "net.limit" ) );
     static_cast<void>( reg.disable( handle.id() ) );
     static_cast<void>( reg.enable( handle.id() ) );

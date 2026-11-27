@@ -8,15 +8,16 @@
 #include "orders.h"
 #include "payments.h"
 #include "reconciliation.h"
-#include "report.h"
 
 #include <watchtower/registry.h>
+#include <watchtower/text_reporter.h>
 
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 namespace
 {
@@ -60,6 +61,11 @@ private:
     std::atomic<mode> mode_ { mode::healthy };
 };
 
+void print( watchtower::registry& checks, const std::vector<watchtower::result>& results )
+{
+    std::fputs( watchtower::report( results, checks.snapshot() ).c_str(), stdout );
+}
+
 struct catalog_item
 {
     const char* sku;
@@ -87,7 +93,7 @@ int main()
     stock.receive( "gadget", 30 );
 
     std::printf( "startup:\n" );
-    warehouse::print( checks.run_all() );
+    print( checks, checks.run_all() );
 
     std::printf( "\nshift (outcome changes seen by the health monitor):\n" );
     {
@@ -118,11 +124,11 @@ int main()
 
     std::printf( "\nend of shift:\n" );
     const std::vector<watchtower::result> final = checks.run_all();
-    warehouse::print( final );
+    print( checks, final );
 
     std::printf( "\nreconciliation:\n" );
     const std::vector<watchtower::result> audit = books.run();
-    warehouse::print( audit );
+    print( checks, audit );
 
     int critical = 0;
     for( const auto* results : { &final, &audit } )

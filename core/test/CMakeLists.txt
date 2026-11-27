@@ -44,3 +44,16 @@ foreach(standard 20 23)
     target_compile_options(consumer_check_cxx${standard} PRIVATE -Werror)
     set_target_properties(consumer_check_cxx${standard} PROPERTIES CXX_STANDARD ${standard} CXX_STANDARD_REQUIRED ON)
 endforeach()
+
+# Replaces global operator new, which sanitizers also do, so it is built only without them.
+if(NOT WATCHTOWER_SANITIZE)
+    add_executable(watchtower_core_alloc_tests ${watchtower_core_sources} ${CMAKE_CURRENT_SOURCE_DIR}/alloc/alloc_tests.cpp)
+    target_include_directories(watchtower_core_alloc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../include)
+    target_compile_features(watchtower_core_alloc_tests PRIVATE cxx_std_20)
+    target_compile_options(watchtower_core_alloc_tests PRIVATE -Werror)
+    target_compile_definitions(watchtower_core_alloc_tests PRIVATE
+        $<$<NOT:$<BOOL:${WATCHTOWER_EXCEPTIONS}>>:DOCTEST_CONFIG_NO_EXCEPTIONS_BUT_WITH_ALL_ASSERTS>
+    )
+    target_link_libraries(watchtower_core_alloc_tests PRIVATE watchtower_options doctest::doctest)
+    add_test(NAME core.alloc COMMAND watchtower_core_alloc_tests)
+endif()

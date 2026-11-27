@@ -1,4 +1,4 @@
-# Warehouse: Watchtower at M0
+# Warehouse: Watchtower at M1
 
 A small order-fulfilment service. Customers place orders, worker threads take payment and ship them, a sweep redelivers orders whose worker seems to have died, and a health monitor evaluates every invariant while the work goes on. After the shift, customer service accepts a return and the books are reconciled.
 
@@ -16,7 +16,6 @@ The service is everything except `main.cpp`, which only drives it: it plays the 
 | `fulfilment.*` | Worker threads that charge and ship orders, and the redelivery sweep |
 | `health_monitor.*` | Evaluates every invariant on an interval and logs each change of outcome |
 | `reconciliation.*` | The end-of-day check that inventory and the order book agree |
-| `report.*` | Formats results for the log |
 
 ## Running it
 
@@ -55,17 +54,36 @@ A typical run (timings and counts vary a little):
 
 ```
 shift (outcome changes seen by the health monitor):
-  t+ 122ms  orders.backlog_within_limit        pass -> FAIL  backlog over limit {waiting=9, limit=6}
-  t+ 158ms  payments.provider_reachable        pass -> ERROR  check threw an exception (threw: connect: connection refused (payments.internal:443))
-  t+ 174ms  orders.backlog_within_limit        FAIL -> pass
-  t+ 174ms  orders.stats_match_ledger          pass -> FAIL  dashboard statistics drifted from the ledger {shipped_shown=34, shipped_in_ledger=30, ...}
-  t+ 204ms  payments.provider_reachable        ERROR -> pass
-  t+ 281ms  inventory.stock_conserved          pass -> FAIL  units appeared or vanished {sku=widget.blue, on_hand=32, reserved=15, received=60, shipped=30, returned=0}
+t+122ms, pass -> fail:
+FAIL     warning  orders.backlog_within_limit [orders] 0.002ms 2026-11-27T01:28:38.135Z
+    backlog over limit {waiting=9, limit=6}
+    failures 1, streak 1
+t+158ms, pass -> error:
+ERROR    error    payments.provider_reachable [payments] 0.082ms 2026-11-27T01:28:38.170Z
+    check threw an exception
+    failures 1, streak 1
+    threw: connect: connection refused (payments.internal:443)
+t+173ms, fail -> pass:
+pass     warning  orders.backlog_within_limit [orders] 0.000ms 2026-11-27T01:28:38.186Z
+    failures 10, streak 0
+t+173ms, pass -> fail:
+FAIL     error    orders.stats_match_ledger [orders] 0.007ms 2026-11-27T01:28:38.186Z
+    dashboard statistics drifted from the ledger {shipped_shown=34, shipped_in_ledger=30, failed_shown=27, failed_in_ledger=27}
+    failures 1, streak 1
+t+204ms, error -> pass:
+pass     error    payments.provider_reachable [payments] 0.000ms 2026-11-27T01:28:38.217Z
+    failures 9, streak 0
+t+281ms, pass -> fail:
+FAIL     critical inventory.stock_conserved [inventory] 0.003ms 2026-11-27T01:28:38.293Z
+    units appeared or vanished {sku=widget.blue, on_hand=32, reserved=15, received=60, shipped=30, returned=0}
+    failures 1, streak 1
 
 dashboard: placed 80, shipped 52, failed 34, returned 1
 
 reconciliation:
-  FAIL     critical reconciliation.books_balance       books do not balance {reserved_in_inventory=42, units_in_open_orders=0, shipped_by_inventory=78, shipped_by_orders=72, returned_to_inventory=0, returned_by_orders=2}
+FAIL     critical reconciliation.books_balance [reconciliation] 0.006ms 2026-11-27T01:28:38.314Z
+    books do not balance {reserved_in_inventory=42, units_in_open_orders=0, shipped_by_inventory=78, shipped_by_orders=72, returned_to_inventory=0, returned_by_orders=2}
+    failures 1, streak 1
 ```
 
 The dashboard is visibly wrong: more orders shipped or failed than were placed. Nothing else in the service would have said so.
@@ -90,5 +108,6 @@ The dashboard is visibly wrong: more orders shipped or failed than were placed. 
 - **Concurrent evaluation is safe.** The health monitor calls `run_all` every 5 ms while workers change the state. Checks take the component's own lock, and Watchtower never holds its lock while a check runs (section 17.1).
 - **Category runs.** Reconciliation runs only the `reconciliation` category.
 - **Wall-clock timestamps.** The registry is given `std::chrono::system_clock::now`, so every result carries `started_at`.
+- **The text reporter.** Every log line comes from `watchtower::report`, given the results and a `snapshot()`, so each result shows its failure count and streak (section 15).
 
-The health monitor logs only changes of outcome, which is the job observers will do from M4, and `report` stands in for the text reporter that arrives in M1.
+The health monitor logs only changes of outcome, which is the job observers will do from M4.

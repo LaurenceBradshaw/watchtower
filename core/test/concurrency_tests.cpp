@@ -2,6 +2,7 @@
 
 #include <watchtower/registry.h>
 #include <watchtower/result.h>
+#include <watchtower/rule_status.h>
 
 #include <doctest/doctest.h>
 
@@ -9,8 +10,10 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <map>
 #include <numeric>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -22,12 +25,15 @@ namespace
 {
 
 using watchtower::check_function;
+using watchtower::errc;
 using watchtower::outcome;
 using watchtower::registration;
 using watchtower::registry;
 using watchtower::result;
 using watchtower::rule;
 using watchtower::rule_id;
+using watchtower::rule_status;
+using watchtower::verdict;
 
 rule make_rule( std::string name, check_function check, std::string category = {} )
 {
@@ -367,4 +373,330 @@ TEST_CASE( "17.2 concurrent add, run, enable, disable, find and remove stay cons
     CHECK( failures == 0 );
     CHECK( batch_failures == 0 );
     CHECK( reg.run_all().empty() );
+}
+
+TEST_CASE( "17.2 concurrent runs leave exact final aggregates and history" )
+{
+    constexpr std::size_t threads  = 8;
+    constexpr std::size_t runs     = 300;
+    constexpr std::size_t total    = threads * runs;
+    constexpr std::size_t capacity = 32;
+
+    // each call gets a distinct n, so the outcome counts are fixed even though the order is not
+    registry                   reg;
+    std::atomic<std::uint64_t> calls { 0 };
+    const registration         handle = add_rule(
+        reg,
+        make_rule(
+            "a",
+            [&calls]() -> verdict
+            {
+                const std::uint64_t n = calls++;
+                if( n % 5 == 0 )
+                {
+                    return verdict::error( "e" );
+                }
+                return n % 3 != 0;
+            }
+        )
+    );
+    const rule_id id = handle.id();
+
+    std::vector<std::vector<result>> per_thread( threads );
+    {
+        std::vector<std::jthread> workers;
+        for( std::size_t t = 0; t < threads; ++t )
+        {
+            workers.emplace_back(
+                [&reg, &per_thread, id, t]
+                {
+                    for( std::size_t i = 0; i < runs; ++i )
+                    {
+                        per_thread[t].push_back( reg.run( id ).value() );
+                    }
+                }
+            );
+        }
+    }
+
+    std::vector<result> all;
+    for( const std::vector<result>& results : per_thread )
+    {
+        all.insert( all.end(), results.begin(), results.end() );
+    }
+    std::ranges::sort( all, {}, &result::sequence );
+    REQUIRE( all.size() == total );
+
+    std::uint64_t            want_errors   = 0;
+    std::uint64_t            want_failures = 0;
+    std::chrono::nanoseconds want_total {};
+    std::chrono::nanoseconds want_max {};
+    for( std::uint64_t n = 0; n < total; ++n )
+    {
+        want_errors += n % 5 == 0 ? 1 : 0;
+        want_failures += n % 5 != 0 && n % 3 == 0 ? 1 : 0;
+    }
+    for( const result& r : all )
+    {
+        want_total += r.duration;
+        want_max = std::max( want_max, r.duration );
+    }
+    const auto          last_pass   = std::ranges::find( all.rbegin(), all.rend(), outcome::pass, &result::outcome );
+    const std::uint64_t want_streak = static_cast<std::uint64_t>( last_pass - all.rbegin() );
+
+    const rule_status status = reg.snapshot().at( 0 );
+    CHECK( status.evaluations == total );
+    CHECK( status.errors == want_errors );
+    CHECK( status.failures == want_failures );
+    CHECK( status.passes == total - want_errors - want_failures );
+    CHECK( status.failure_streak == want_streak );
+    CHECK( status.last_outcome == all.back().outcome );
+    CHECK( status.total_duration == want_total );
+    CHECK( status.max_duration == want_max );
+
+    // recording happens in sequence order, so history is exactly the newest 32 results
+    const std::vector<result> history = reg.history( id ).value();
+    REQUIRE( history.size() == capacity );
+    for( std::size_t i = 0; i < capacity; ++i )
+    {
+        const result& want = all[total - capacity + i];
+        CAPTURE( i );
+        CHECK( history[i].sequence == want.sequence );
+        CHECK( history[i].outcome == want.outcome );
+        CHECK( history[i].duration == want.duration );
+    }
+}
+
+TEST_CASE( "17.1 snapshot and history stay consistent while other threads evaluate, add and remove" )
+{
+    constexpr int         stable_rules = 4;
+    constexpr int         writers      = 3;
+    constexpr int         batches      = 200;
+    constexpr int         churns       = 100;
+    constexpr std::size_t capacity     = 32;
+
+    registry          reg;
+    std::atomic<bool> stop { false };
+    std::atomic<int>  failures { 0 };
+    const auto        expect = [&failures]( bool ok )
+    {
+        if( !ok )
+        {
+            ++failures;
+        }
+    };
+
+    std::atomic<std::uint64_t> calls { 0 };
+    std::vector<registration>  stable;
+    for( int i = 0; i < stable_rules; ++i )
+    {
+        stable.push_back( add_rule(
+            reg,
+            { .name     = "s" + std::to_string( i ),
+              .check    = [&calls] { return calls++ % 2 == 0; },
+              .diagnose = [] { return std::string( "d" ); } }
+        ) );
+    }
+
+    const auto read_consistently = [&]
+    {
+        std::map<std::string, std::uint64_t> last_evaluations;
+        std::map<std::string, std::uint64_t> last_sequence;
+        while( !stop )
+        {
+            for( const rule_status& st : reg.snapshot() )
+            {
+                const bool is_stable = st.name.starts_with( "s" );
+                expect( st.evaluations == st.passes + st.failures + st.errors );
+                expect( st.failure_streak <= st.evaluations );
+                if( is_stable )
+                {
+                    expect( st.evaluations >= last_evaluations[st.name] );
+                    last_evaluations[st.name] = st.evaluations;
+                }
+
+                const auto got = reg.history( st.id );
+                if( !got.has_value() )
+                {
+                    expect( !is_stable && got.error().code == errc::unknown_rule );
+                    continue;
+                }
+                const std::vector<result>& h = got.value();
+                expect( h.size() <= capacity );
+                expect( h.size() >= std::min<std::uint64_t>( st.evaluations, capacity ) );
+                std::vector<std::uint64_t> sequences;
+                for( const result& r : h )
+                {
+                    expect( r.id == st.id && r.name == st.name && r.sequence != 0 );
+                    expect( !is_stable || ( r.outcome == outcome::pass ) != r.diagnostics.has_value() );
+                    sequences.push_back( r.sequence );
+                }
+                expect( strictly_increasing( sequences ) );
+                if( is_stable && !h.empty() )
+                {
+                    expect( h.back().sequence >= last_sequence[st.name] );
+                    last_sequence[st.name] = h.back().sequence;
+                }
+            }
+        }
+    };
+
+    {
+        std::vector<std::jthread> readers;
+        readers.emplace_back( read_consistently );
+        readers.emplace_back( read_consistently );
+        {
+            std::vector<std::jthread> threads;
+            for( int w = 0; w < writers; ++w )
+            {
+                threads.emplace_back(
+                    [&]
+                    {
+                        for( int b = 0; b < batches; ++b )
+                        {
+                            for( const result& r : reg.run_all() )
+                            {
+                                expect( r.sequence != 0 );
+                            }
+                        }
+                    }
+                );
+            }
+            threads.emplace_back(
+                [&]
+                {
+                    for( int i = 0; i < churns; ++i )
+                    {
+                        auto added = reg.add( make_rule( "churn." + std::to_string( i ), [] { return false; } ) );
+                        expect( added.has_value() );
+                        if( added.has_value() )
+                        {
+                            const registration handle = std::move( added ).value();
+                            expect( reg.run( handle.id() ).has_value() );
+                        }
+                    }
+                }
+            );
+        }
+        stop = true;
+    }
+
+    CHECK( failures == 0 );
+    const std::vector<rule_status> final_state = reg.snapshot();
+    REQUIRE( final_state.size() == stable_rules );
+    for( const rule_status& st : final_state )
+    {
+        CAPTURE( st.name );
+        CHECK( st.evaluations == writers * batches );
+        CHECK( reg.history( st.id ).value().size() == capacity );
+    }
+}
+
+TEST_CASE( "17.2 diagnose callbacks on several threads each land in their own result" )
+{
+    constexpr std::size_t threads = 4;
+    constexpr std::size_t runs    = 200;
+
+    registry           reg;
+    std::atomic<int>   calls { 0 };
+    const registration handle = add_rule(
+        reg,
+        { .name  = "a",
+          .check = [] { return false; },
+          .diagnose =
+              [&]
+          {
+              static_cast<void>( reg.snapshot() ); // no lock is held, so this cannot deadlock
+              return "d" + std::to_string( calls++ );
+          } }
+    );
+    const rule_id id = handle.id();
+
+    std::vector<std::vector<result>> per_thread( threads );
+    {
+        std::vector<std::jthread> workers;
+        for( std::size_t t = 0; t < threads; ++t )
+        {
+            workers.emplace_back(
+                [&reg, &per_thread, id, t]
+                {
+                    for( std::size_t i = 0; i < runs; ++i )
+                    {
+                        per_thread[t].push_back( reg.run( id ).value() );
+                    }
+                }
+            );
+        }
+    }
+
+    std::set<std::string>                seen;
+    std::map<std::uint64_t, std::string> by_sequence;
+    for( const std::vector<result>& results : per_thread )
+    {
+        for( const result& r : results )
+        {
+            REQUIRE( r.diagnostics.has_value() );
+            seen.insert( *r.diagnostics );
+            by_sequence[r.sequence] = *r.diagnostics;
+        }
+    }
+    CHECK( seen.size() == threads * runs );
+    CHECK( calls == static_cast<int>( threads * runs ) );
+    const std::vector<result> history = reg.history( id ).value();
+    for( const result& r : history )
+    {
+        CHECK( r.diagnostics == by_sequence.at( r.sequence ) );
+    }
+}
+
+TEST_CASE( "17.3 remove from another thread waits for a running diagnose to finish" )
+{
+    registry          reg;
+    std::atomic<bool> entered { false };
+    std::atomic<bool> release { false };
+    std::atomic<bool> diagnose_done { false };
+    std::atomic<bool> remove_returned { false };
+    bool              diagnose_done_by_then = false;
+
+    const registration handle = add_rule(
+        reg,
+        { .name  = "a",
+          .check = [] { return false; },
+          .diagnose =
+              [&]
+          {
+              entered = true;
+              static_cast<void>( wait_for( release ) );
+              diagnose_done = true;
+              return std::string( "d" );
+          } }
+    );
+    const rule_id id = handle.id();
+
+    std::optional<result> ran;
+    std::thread           runner( [&] { ran = reg.run( id ).value(); } );
+    const bool            started = wait_for( entered );
+
+    std::thread remover(
+        [&]
+        {
+            static_cast<void>( reg.remove( id ) );
+            diagnose_done_by_then = diagnose_done.load();
+            remove_returned       = true;
+        }
+    );
+    const bool unlinked = eventually( [&] { return !reg.find( "a" ).has_value(); } );
+    std::this_thread::sleep_for( 20ms );
+    const bool returned_early = remove_returned.load();
+
+    release = true;
+    runner.join();
+    remover.join();
+
+    CHECK( started );
+    CHECK( unlinked );
+    CHECK_FALSE( returned_early );
+    CHECK( diagnose_done_by_then );
+    REQUIRE( ran.has_value() );
+    CHECK( ran->diagnostics == "d" );
 }

@@ -1,12 +1,12 @@
 # Watchtower — Runtime Invariant Registry and Diagnostics Specification
 
 **Document status:** Ready for implementation (M0)  
-**Version:** 0.6  
+**Version:** 0.8  
 **Intended audience:** Library maintainers, implementers, reviewers, and prospective contributors  
 **Language baseline:** C++20  
 **Namespace:** `watchtower`  
 **Working repository name:** `watchtower`  
-**Decision record:** [Appendix A](#appendix-a--decision-record) (D1–D16 and the naming decision, made 2026-11-25; D17 and D18 made 2026-11-26)  
+**Decision record:** [Appendix A](#appendix-a--decision-record) (D1–D16 and the naming decision, made 2026-11-25; D17–D19 made 2026-11-26)  
 **Prior-art audit:** [watchtower-prior-art.md](watchtower-prior-art.md)
 
 Conventions: when capitalised, MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as defined in RFC 2119. Code blocks show the shape of the API and its semantics. Exact headers, `noexcept` specifiers and overload sets are implementation details unless the text says otherwise.
@@ -406,6 +406,14 @@ Exceptions from diagnose callbacks (§12.1 step 8) and observers (§16) are also
 
 When the library is built without exceptions (`__cpp_exceptions` undefined), the `try`/`catch` blocks are compiled out. Callbacks cannot throw in that configuration.
 
+**Memory exhaustion.** Watchtower catches only exceptions thrown by user callbacks. An allocation failure in the library itself, such as copying the result into history in step 9, propagates `std::bad_alloc` out of `run`, `run_category` or `run_all`. The registry stays usable: the lock is released and the in-flight marks are cleared, so no removal is left waiting (§17.3). A batch run that throws loses the results it had already gathered. If the exception comes from step 9, three things can be left inconsistent:
+
+- the evaluation can be counted in the aggregates but missing from history
+- its sequence number is used up, but no returned or stored result carries it
+- when history is full, the slot being overwritten can be left holding a mix of the old and new results
+
+Making step 9 non-throwing would mean copying the result outside the lock and moving it in, which gives up reusing the old slot's storage. Applications that must survive memory exhaustion should not rely on history after a `std::bad_alloc`. Without exceptions, allocation failure terminates the program as usual.
+
 ### 12.3 Re-entrancy
 
 Rules MUST NOT implicitly trigger the entire registry.
@@ -509,7 +517,8 @@ struct rule_status {
 - **History.** A per-rule ring buffer of `result` copies, holding `registry_options::history_capacity` entries (default 32). A capacity of 0 disables history. With `retention::non_pass`, only `fail` and `error` results are stored. Aggregates count every recorded result regardless of retention.
 - **Sequence numbers.** Registry-global and strictly increasing. They are never reset.
 - **`clear(id)` / `clear_all()`.** These reset history, all counters, the streak, the `last_*` times, and the max and total duration. They keep the definition and the enabled flag. Sequence numbering continues.
-- **Clocks.** The `last_*` times use the steady clock, so a reporter can compute "how long ago" (and so detect staleness, §15) without a wall clock.
+- **Clocks.** The `last_*` times use the steady clock, so a reporter can compute "how long ago" (and so detect staleness, §15) without a wall clock. Each is the steady-clock reading taken when that evaluation started (§12.1 step 4).
+- **Snapshot order.** `snapshot()` lists rules in registration order, as `run_all` evaluates them.
 
 ## 15. Diagnostics and reporting
 
@@ -529,6 +538,8 @@ Reporter output must include, where available:
 Failure count and streak are aggregate state (§14). A reporter therefore takes results together with a `snapshot()`.
 
 The core text reporter SHOULD be human-readable. Machine-readable output is a later separate target (§8), and it MUST use a stable, versioned schema.
+
+**Text reporter (M1).** `watchtower/text_reporter.h` declares `std::string report(std::span<const result> results, std::span<const rule_status> snapshot)`. Each result gets a header line with the outcome, severity, name, category, duration and wall-clock timestamp. Indented lines below it hold the message and context, the failure count and streak, the exception, and the diagnostics. Absent fields are omitted. `to_string(outcome)` and `to_string(severity)` in `watchtower/outcome.h` return lowercase names, and "unknown" for values outside the enumerators. The reporter's header line writes `fail` and `error` in capitals (`FAIL`, `ERROR`) so that problems stand out; `pass`, `disabled` and the severities stay lowercase. The exact format is fixed by the reporter's exact-output tests.
 
 Diagnose callbacks are separate from the check so that expensive descriptions are generated only when the outcome is `fail` or `error` (§12.1 step 8).
 
@@ -1206,7 +1217,52 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
 - **A `remove` on a thread that is evaluating the rule returns immediately, even when other threads are evaluating it too (§17.3).** Waiting for the others would deadlock whenever one of them waits on this thread.
 - **A `rule_id` passed to a registry that did not issue it is not detected (§9).** A registry tag would make every ID bigger and every lookup slower to catch a rare bug, and a debug-only check would make debug and release layouts differ.
 
+### D19 — M1 quality-assurance measures and scope
+
+*Decided 2026-11-26 (§26.10, "M1" row).*
+
+- **Adopted.**
+  - **Model-based harness (§26.2).** A single-threaded reference model in `core/test/` covers rules, IDs and generations, enable and disable, sequence numbers, aggregates, history and diagnose callbacks. A harness applies seeded random operation sequences to the model and the registry and compares every returned value, with scripted check outcomes (including throws) and a fake steady clock. The seed is printed on failure. Every test run does 50 sequences of 200 operations, enough to stay quick under the sanitizers; `WATCHTOWER_MODEL_SEQUENCES` raises the budget for manual runs.
+  - **Self-check rules (§26.2), inside the harness.** After every operation, a second registry evaluates Watchtower rules over the first one's `snapshot()` and `history()`: the counts add up, history stays within capacity with strictly increasing sequence numbers, the streak is zero after a pass, the mean is total over count, and unrecorded results change nothing.
+  - **Allocation-counting tests (§26.7)** for the two §19 MUSTs: a batch reaching 10 or 10,000 disabled rules makes the same number of allocations, and live allocations stay flat once history is full. They are a separate test executable that replaces global `operator new`, and run only in presets without sanitizers.
+  - **Exact-output tests for the text reporter**, with expected text inline and injected clocks.
+  - **Concurrency tests extended to M1 state.** `snapshot()` and `history()` run concurrently with evaluations under TSan, and the final aggregates must equal the number of runs exactly (§20 test 16).
+  - **Benchmarks extended** with `run` recording history, `snapshot()` over 10,000 rules, and a failing check with a diagnose callback. **First §19 target:** at 10,000 rules, the per-rule overhead of `run_all`, excluding the check, stays within twice the M0 baseline of 90 ns, with history recording. Re-measured at M1 exit.
+  - **Carried over from D17:** the MUST audit, the §26.8 API review of the M1 additions, a coverage re-measure at milestone exit, and planted-bug checks of each stage's tests.
+- **Deferred.** Compiled documentation examples, until user documentation exists (M5 at the latest); the warehouse example and the consumer check stand in for now. A coverage floor stays unadopted. Forced-interleaving hooks stay in M4.
+- **Scope.** M1 history has a fixed capacity of 32 and keeps every recorded result. `history_capacity` and `history_retention` arrive in `registry_options` with M2. `to_string(outcome)` and `to_string(severity)` join M1, since the reporter needs them. The reporter API and format are in §15. The message used when a check throws stays "check threw an exception", and there is no "worst non-passing severity" helper in M1.
+- **M1 exit review (2026-11-27).**
+  - **MUST audit.** Every MUST and MUST NOT that applies to M1 maps to a test, a compile check or a review item. The one gap was that the consumer check did not build `rule_status` with designated initialisers; it does now.
+  - **API review (§26.8)** of `snapshot`, `history`, `rule_status`, `to_string` and `report`. `rule_status::mean_duration` gained `[[nodiscard]]` and `noexcept`; nothing else changed.
+  - **Coverage**, llvm-cov over core: 98.2% of lines and 97.5% of branches, up from 96.1% and 94.1% at M0. The gaps are the generation wrap and `expected` misuse paths.
+  - **Benchmarks**, clang-18 release under WSL2, with every rule's history full before timing:
+
+    | Case | ns per op |
+    |---|---|
+    | `run`, trivial check | 76 |
+    | `run`, 4 threads on one rule | 236 |
+    | `run`, failing check with diagnose | 108 |
+    | `history`, 32 results | 1014 |
+    | `snapshot`, 10,000 rules, per rule | 14 |
+    | `run_all`, 10 rules, per rule | 90 to 100 |
+    | `run_all`, 10,000 rules, per rule | 164 to 207, median 172 |
+    | `run_all`, 10,000 disabled rules, per rule | 0.7 |
+
+    The first §19 target, at most 180 ns per rule at 10,000 rules, is met by the median but not by every run. Full histories for 10,000 rules hold about 92 MB, since a `result` is 288 bytes, and each run copies one result into a slot that is likely out of cache.
+
 ---
+
+## Changes in 0.8
+
+- §15: the text reporter API, `report(results, snapshot)`, and `to_string(outcome)` and `to_string(severity)`. The header line writes `FAIL` and `ERROR` in capitals.
+- §12.2: how the library behaves when an allocation fails, including what step 9 can leave inconsistent.
+- D19: the scope note now records the reporter decisions, and the M1 exit review is added, with the MUST audit, API review, coverage and benchmarks.
+- D19: the model-based harness covers diagnose callbacks, and runs 50 sequences per test run, not 200.
+
+## Changes in 0.7
+
+- Added D19, the M1 quality-assurance measures and scope.
+- §14: the `last_*` times are taken when an evaluation starts, and `snapshot()` lists rules in registration order.
 
 ## Changes in 0.6
 

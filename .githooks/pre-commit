@@ -49,7 +49,8 @@ done
 # A check that reads no files must fail, not pass silently.
 format_check()
 {
-    mapfile -t files < <( git ls-files --cached --others --exclude-standard -- '*.cpp' '*.h' )
+    # deleted but not yet staged files are still listed as cached
+    mapfile -t files < <( git ls-files --cached --others --exclude-standard -- '*.cpp' '*.h' | while read -r f; do [ -f "$f" ] && echo "$f"; done )
     [ "${#files[@]}" -gt 0 ] || { echo "no sources found"; return 1; }
     echo "${#files[@]} files"
     clang-format-18 --dry-run --Werror "${files[@]}"

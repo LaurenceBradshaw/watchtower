@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstddef>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -209,6 +210,60 @@ expected<void> registry::remove( rule_id id )
     return {};
 }
 
+expected<std::vector<result>> registry::history( rule_id id ) const
+{
+    const std::lock_guard lock( mutex_ );
+    const entry*          e = resolve( id );
+    if( !e )
+    {
+        return unknown( "history", id );
+    }
+
+    // history_next_ is the oldest result once the ring is full, and 0 before
+    const std::vector<result>& ring = e->history_;
+    std::vector<result>        oldest_first;
+    oldest_first.reserve( ring.size() );
+    oldest_first.insert( oldest_first.end(), ring.begin() + static_cast<std::ptrdiff_t>( e->history_next_ ), ring.end() );
+    oldest_first.insert( oldest_first.end(), ring.begin(), ring.begin() + static_cast<std::ptrdiff_t>( e->history_next_ ) );
+    return oldest_first;
+}
+
+std::vector<rule_status> registry::snapshot() const
+{
+    std::vector<rule_status> snapshot;
+    {
+        const std::lock_guard lock( mutex_ );
+        snapshot.reserve( order_.size() );
+
+        for( const std::uint32_t index : order_ )
+        {
+            const slot&       s = slots_[index];
+            const entry&      e = *s.entry_;
+            const aggregates& a = e.aggregates_;
+            snapshot.push_back( rule_status {
+                .id             = rule_id( index, s.generation_ ),
+                .name           = e.definition_.name,
+                .category       = e.definition_.category,
+                .severity       = e.definition_.severity,
+                .enabled        = e.definition_.enabled,
+                .evaluations    = a.evaluations,
+                .passes         = a.passes,
+                .failures       = a.failures,
+                .errors         = a.errors,
+                .failure_streak = a.failure_streak,
+                .last_outcome   = a.last_outcome,
+                .last_evaluated = a.last_evaluated,
+                .last_passed    = a.last_passed,
+                .last_failed    = a.last_failed,
+                .max_duration   = a.max_duration,
+                .total_duration = a.total_duration
+            } );
+        }
+    }
+
+    return snapshot;
+}
+
 // Blocks until evaluations on other threads finish; deadlocks if the caller holds a lock a running check needs,
 // or if two checks on different threads each remove the other's rule.
 bool registry::unlink_and_wait( rule_id id ) noexcept
@@ -330,9 +385,60 @@ expected<result> registry::run( rule_id id )
     r.context    = std::move( v.context );
     r.exception  = std::move( exception );
 
+    // after the duration is taken, so diagnose time is excluded
+    if( r.outcome != watchtower::outcome::pass && evaluating->definition_.diagnose )
+    {
+#if defined( __cpp_exceptions )
+        try
+        {
+#endif
+            r.diagnostics = evaluating->definition_.diagnose();
+#if defined( __cpp_exceptions )
+        }
+        catch( const std::exception& thrown )
+        {
+            r.diagnostics_error = thrown.what();
+        }
+        catch( ... )
+        {
+            r.diagnostics_error = "unknown exception";
+        }
+#endif
+    }
+
     {
         const std::lock_guard lock( mutex_ );
         r.sequence = ++sequence_counter_;
+
+        aggregates& a = evaluating->aggregates_;
+        ++a.evaluations;
+        if( r.outcome == watchtower::outcome::pass )
+        {
+            ++a.passes;
+            a.failure_streak = 0;
+            a.last_passed    = steady_start;
+        }
+        else
+        {
+            ++( r.outcome == watchtower::outcome::fail ? a.failures : a.errors );
+            ++a.failure_streak;
+            a.last_failed = steady_start;
+        }
+        a.last_outcome   = r.outcome;
+        a.last_evaluated = steady_start;
+        a.max_duration   = std::max( a.max_duration, duration );
+        a.total_duration += duration;
+
+        std::vector<result>& h = evaluating->history_;
+        if( h.size() < history_capacity )
+        {
+            h.push_back( r );
+        }
+        else
+        {
+            h[evaluating->history_next_] = r;
+            evaluating->history_next_    = ( evaluating->history_next_ + 1 ) % history_capacity;
+        }
     }
     return r;
 }
@@ -396,7 +502,7 @@ std::optional<std::chrono::system_clock::time_point> registry::wall_now() const
     return options_.wall_now();
 }
 
-registry::entry* registry::resolve( rule_id id )
+registry::entry* registry::resolve( rule_id id ) const
 {
     if( id.index_ >= slots_.size() )
     {

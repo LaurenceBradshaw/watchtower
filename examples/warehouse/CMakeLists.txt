@@ -15,7 +15,6 @@ add_executable(warehouse
     inventory.cpp
     orders.cpp
     reconciliation.cpp
-    report.cpp
 )
 target_compile_features(warehouse PRIVATE cxx_std_20)
 target_link_libraries(warehouse PRIVATE watchtower::core Threads::Threads)

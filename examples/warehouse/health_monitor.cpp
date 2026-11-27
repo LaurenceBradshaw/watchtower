@@ -2,9 +2,10 @@
 
 #include "health_monitor.h"
 
-#include "report.h"
+#include <watchtower/text_reporter.h>
 
 #include <cstdio>
+#include <span>
 
 namespace warehouse
 {
@@ -26,16 +27,19 @@ void health_monitor::watch( const std::stop_token& stop )
             const auto previous = last_.find( r.name );
             if( previous != last_.end() && previous->second != r.outcome )
             {
-                const auto elapsed = std::chrono::steady_clock::now() - started_;
-                const auto ms      = std::chrono::duration_cast<std::chrono::milliseconds>( elapsed ).count();
+                const auto             elapsed = std::chrono::steady_clock::now() - started_;
+                const auto             ms      = std::chrono::duration_cast<std::chrono::milliseconds>( elapsed ).count();
+                const std::string_view was     = watchtower::to_string( previous->second );
+                const std::string_view now     = watchtower::to_string( r.outcome );
                 std::printf(
-                    "  t+%4lldms  %-34s %s -> %s  %s\n",
+                    "t+%lldms, %.*s -> %.*s:\n",
                     static_cast<long long>( ms ),
-                    r.name.c_str(),
-                    outcome_text( previous->second ),
-                    outcome_text( r.outcome ),
-                    details( r ).c_str()
+                    static_cast<int>( was.size() ),
+                    was.data(),
+                    static_cast<int>( now.size() ),
+                    now.data()
                 );
+                std::fputs( watchtower::report( std::span( &r, 1 ), checks_.snapshot() ).c_str(), stdout );
             }
             last_[r.name] = r.outcome;
         }

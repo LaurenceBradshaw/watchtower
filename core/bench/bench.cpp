@@ -1,10 +1,12 @@
 // Copyright 2026 Laurence Bradshaw
 
-// M0 performance baseline (spec section 26.7). Build with the release preset.
+// Performance benchmarks (spec section 26.7, D19). Build with the release preset.
+// Every recorded run appends to history; the warm-up fills it first.
 #include <watchtower/registry.h>
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <thread>
 #include <utility>
@@ -16,14 +18,17 @@ namespace
 using watchtower::registration;
 using watchtower::registry;
 
+constexpr std::size_t history_capacity = 32;
+
 template <typename F>
-void measure( const char* label, std::size_t operations, F body )
+double measure( const char* label, std::size_t operations, F body )
 {
     const auto start = std::chrono::steady_clock::now();
     body();
     const auto   elapsed = std::chrono::steady_clock::now() - start;
-    const double ns      = std::chrono::duration<double, std::nano>( elapsed ).count();
-    std::printf( "%-36s %12.1f ns/op\n", label, ns / static_cast<double>( operations ) );
+    const double ns      = std::chrono::duration<double, std::nano>( elapsed ).count() / static_cast<double>( operations );
+    std::printf( "%-40s %12.1f ns/op\n", label, ns );
+    return ns;
 }
 
 std::vector<registration> add_rules( registry& reg, std::size_t count, bool enabled )
@@ -38,11 +43,20 @@ std::vector<registration> add_rules( registry& reg, std::size_t count, bool enab
     return handles;
 }
 
-void batch( const char* label, std::size_t rules, bool enabled, std::size_t repeats )
+void fill_history( registry& reg )
+{
+    for( std::size_t i = 0; i < history_capacity; ++i )
+    {
+        static_cast<void>( reg.run_all() );
+    }
+}
+
+double batch( const char* label, std::size_t rules, bool enabled, std::size_t repeats )
 {
     registry   reg;
     const auto handles = add_rules( reg, rules, enabled );
-    measure(
+    fill_history( reg );
+    return measure(
         label,
         repeats * rules,
         [&]
@@ -100,7 +114,67 @@ int main()
         );
     }
 
+    {
+        registry           reg;
+        const registration handle = reg.add( {
+                                                 .name  = "failing",
+                                                 .check = [] { return watchtower::verdict::fail( "over", { { "n", "9" } } ); },
+                                                 .diagnose = [] { return std::string( "state" ); },
+                                             } )
+                                        .value();
+        const auto id = handle.id();
+        measure(
+            "run, failing check with diagnose",
+            runs,
+            [&]
+            {
+                for( std::size_t i = 0; i < runs; ++i )
+                {
+                    static_cast<void>( reg.run( id ) );
+                }
+            }
+        );
+
+        constexpr std::size_t reads = 100'000;
+        measure(
+            "history, 32 results",
+            reads,
+            [&]
+            {
+                for( std::size_t i = 0; i < reads; ++i )
+                {
+                    static_cast<void>( reg.history( id ) );
+                }
+            }
+        );
+    }
+
+    {
+        constexpr std::size_t rules   = 10'000;
+        constexpr std::size_t repeats = 100;
+        registry              reg;
+        const auto            handles = add_rules( reg, rules, true );
+        fill_history( reg );
+        measure(
+            "snapshot, 10000 rules (per rule)",
+            repeats * rules,
+            [&]
+            {
+                for( std::size_t i = 0; i < repeats; ++i )
+                {
+                    static_cast<void>( reg.snapshot() );
+                }
+            }
+        );
+    }
+
     batch( "run_all, 10 rules (per rule)", 10, true, 100'000 );
-    batch( "run_all, 10000 rules (per rule)", 10'000, true, 100 );
+    const double per_rule = batch( "run_all, 10000 rules (per rule)", 10'000, true, 100 );
     batch( "run_all, 10000 disabled (per rule)", 10'000, false, 1'000 );
+
+    // first section 19 target (D19): within twice the M0 baseline of 90 ns
+    constexpr double target = 2 * 90.0;
+    const bool       met    = per_rule <= target;
+    std::printf( "target: run_all at 10000 rules <= %.0f ns per rule: %s\n", target, met ? "met" : "MISSED" );
+    return met ? EXIT_SUCCESS : EXIT_FAILURE;
 }
