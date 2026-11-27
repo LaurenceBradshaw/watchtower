@@ -1,9 +1,11 @@
 // Copyright 2026 Laurence Bradshaw
 
-// Scheduler benchmarks (spec section 26.7, D21). Build with the release preset.
+// Scheduler benchmarks (spec section 26.7, D21, D23). Build with the release preset.
 // Every rule's history is filled first, as in core's benchmarks.
 #include <watchtower/scheduler.h>
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <string>
@@ -20,14 +22,21 @@ using watchtower::registry;
 using watchtower::scheduler;
 using time_point = std::chrono::steady_clock::time_point;
 
+constexpr std::size_t samples = 9; // odd, so the median is a measured time (D23)
+
 template <typename F>
 void measure( const std::string& label, std::size_t operations, F body )
 {
-    const auto start = std::chrono::steady_clock::now();
-    body();
-    const auto   elapsed = std::chrono::steady_clock::now() - start;
-    const double ns      = std::chrono::duration<double, std::nano>( elapsed ).count() / static_cast<double>( operations );
-    std::printf( "%-48s %10.1f ns/op\n", label.c_str(), ns );
+    std::array<double, samples> ns {};
+    for( double& sample : ns )
+    {
+        const auto start = std::chrono::steady_clock::now();
+        body();
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        sample             = std::chrono::duration<double, std::nano>( elapsed ).count() / static_cast<double>( operations );
+    }
+    std::ranges::sort( ns );
+    std::printf( "%-48s %10.1f ns/op  (min %.1f, max %.1f)\n", label.c_str(), ns[samples / 2], ns.front(), ns.back() );
 }
 
 struct setup

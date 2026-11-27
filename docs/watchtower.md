@@ -1,12 +1,12 @@
 # Watchtower — Runtime Invariant Registry and Diagnostics Specification
 
 **Document status:** Ready for implementation (M0)  
-**Version:** 0.11  
+**Version:** 0.12  
 **Intended audience:** Library maintainers, implementers, reviewers, and prospective contributors  
 **Language baseline:** C++20  
 **Namespace:** `watchtower`  
 **Working repository name:** `watchtower`  
-**Decision record:** [Appendix A](#appendix-a--decision-record) (D1–D16 and the naming decision, made 2026-11-25; D17–D19 made 2026-11-26; D20–D22 made 2026-11-27)  
+**Decision record:** [Appendix A](#appendix-a--decision-record) (D1–D16 and the naming decision, made 2026-11-25; D17–D19 made 2026-11-26; D20–D23 made 2026-11-27)  
 **Prior-art audit:** [watchtower-prior-art.md](watchtower-prior-art.md)
 
 Conventions: when capitalised, MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as defined in RFC 2119. Code blocks show the shape of the API and its semantics. Exact headers, `noexcept` specifiers and overload sets are implementation details unless the text says otherwise.
@@ -1410,7 +1410,36 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
 
     An observer costs about 2 ns per call, and a run with none costs the same as before. At 10,000 rules M4's median is 8% higher, but the ranges overlap almost entirely (165 to 209 ns against 168 to 231 ns). With no observers, the only work M4 adds per rule is copying and moving an empty `shared_ptr`. The first §19 target, at most 180 ns, was met by the M3 build and missed by M4 in this session, so it remains the item to look at when M5's performance work starts.
 
+### D23 — M5 opening: performance work and macros
+
+*Decided 2026-11-27 (§26.10, "M5" row). M5 opens with these two items. Its other items (JSON output, observer integration examples, packaging and its smoke tests, user documentation, repository files and the libc++ job) are decided when their stages start.*
+
+- **Performance (§19, §26.7).**
+  - **Measured at opening**, clang-18 release under WSL2, eight single runs of the M4 tree: `run` of a trivial check took 75 to 82 ns. `run_all` at 10,000 rules took 178 to 230 ns per rule, so a single run can meet or miss the first §19 target. With history off, the same batch takes about 85 ns. That makes copying results into out-of-cache history slots about 115 ns of the 10,000-rule figure. Uncontended locking is about 16% of the profile.
+  - **Prototyped, not adopted.**
+    - Storing history as a slimmer internal record: `run_all` at 10,000 rules fell to about 167 ns, and `history()` reads became about 40% slower.
+    - Doing step 11's work inside step 9's locked section when no observers are registered: about 4 ns per run, at the cost of a second exit path that only review can check.
+  - **Adopted.** Each benchmark case is timed 9 times and reports its median, with the minimum and maximum. The target is judged on the median. There is no library change, and the target stays at 180 ns.
+  - **Stage 1 result (2026-11-27).** Eight runs of the core benchmark, alternating the working tree with a build of the M4 commit (ddc66c8). Both builds have the same library and the new benchmark:
+
+    | Case | Medians over the 8 runs, ns |
+    |---|---|
+    | `run`, trivial check | 75.8 to 78.6 |
+    | `run_all`, 10,000 rules, per rule | 184 to 228 |
+
+    The median removes outliers within a run; one run's slowest sample was 367 ns. But the 10,000-rule median still moves by about 20% between runs, so most of the variation is between processes, not between samples. The target was missed in all 8 runs. `run` and the other cases that fit in cache are stable to within 4%.
+  - **The miss is accepted (2026-11-27).** The first §19 target stays at 180 ns and is recorded as missed in this environment. The 10,000-rule case holds about 92 MB of history, so under WSL2 it measures memory placement as much as the library, and the change that would meet it, a slimmer history record, costs `history()` reads more than the target is worth. The benchmark still prints the verdict and exits non-zero on a miss. The case is re-measured at M5 exit and on the M6 Windows machines.
+- **Macros: none.**
+  - The spec allows `WATCHTOWER_`-prefixed macros (§11.1, §26.8). But LOCKED-4 rules out the usual registration macros, and C++20 already covers source locations and deferred evaluation. What remains is stringifying an expression or a name.
+  - In the warehouse example, messages are written for people, and context keys mostly differ from the expressions that produce the values, so stringified text would read worse. A macro that returns a failing verdict also hides a `return`.
+  - The verbosity the example does have is `std::to_string` on every context value, and `add(...).value()` in member initialisers. The first gets an ordinary function in a later M5 stage (library candidate 6). The second goes into the quick-start guidance (candidate 7).
+- **Carried over from D22:** the gate, a §26.8 API review of any public addition, the MUST audit, a coverage re-measure and benchmarks at milestone exit, and planted-bug checks of each stage's tests.
+
 ---
+
+## Changes in 0.12
+
+- Added D23, the M5 opening: benchmarks report medians, the first §19 target's miss is accepted as environmental, and the library adds no macros.
 
 ## Changes in 0.11
 

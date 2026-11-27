@@ -1,9 +1,11 @@
 // Copyright 2026 Laurence Bradshaw
 
-// Performance benchmarks (spec section 26.7, D19). Build with the release preset.
+// Performance benchmarks (spec section 26.7, D19, D23). Build with the release preset.
 // Every recorded run appends to history unless the case says capacity 0; the warm-up fills it first.
 #include <watchtower/registry.h>
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -20,15 +22,24 @@ using watchtower::registry;
 
 constexpr std::size_t history_capacity = 32;
 
+constexpr std::size_t samples = 9; // odd, so the median is a measured time (D23)
+
+// returns the median of the samples
 template <typename F>
 double measure( const char* label, std::size_t operations, F body )
 {
-    const auto start = std::chrono::steady_clock::now();
-    body();
-    const auto   elapsed = std::chrono::steady_clock::now() - start;
-    const double ns      = std::chrono::duration<double, std::nano>( elapsed ).count() / static_cast<double>( operations );
-    std::printf( "%-40s %12.1f ns/op\n", label, ns );
-    return ns;
+    std::array<double, samples> ns {};
+    for( double& sample : ns )
+    {
+        const auto start = std::chrono::steady_clock::now();
+        body();
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        sample             = std::chrono::duration<double, std::nano>( elapsed ).count() / static_cast<double>( operations );
+    }
+    std::ranges::sort( ns );
+    const double median = ns[samples / 2];
+    std::printf( "%-40s %12.1f ns/op  (min %.1f, max %.1f)\n", label, median, ns.front(), ns.back() );
+    return median;
 }
 
 std::vector<registration> add_rules( registry& reg, std::size_t count, bool enabled )
