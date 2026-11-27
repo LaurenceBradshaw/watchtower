@@ -1,3 +1,6 @@
+# Copyright 2026 Laurence Bradshaw
+# SPDX-License-Identifier: BSL-1.0
+
 file(GLOB_RECURSE watchtower_core_sources CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
 
 add_library(watchtower_core ${watchtower_core_sources})

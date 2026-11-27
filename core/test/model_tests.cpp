@@ -1,4 +1,5 @@
 // Copyright 2026 Laurence Bradshaw
+// SPDX-License-Identifier: BSL-1.0
 
 // Model-based test (spec section 26.2, D19, D20, D22): seeded random operation sequences are applied
 // to the registry and to a plain reference model, and every returned value is compared.

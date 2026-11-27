@@ -1,3 +1,6 @@
+# Copyright 2026 Laurence Bradshaw
+# SPDX-License-Identifier: BSL-1.0
+
 cmake_minimum_required(VERSION 3.24)
 
 project(watchtower VERSION 0.1.0 LANGUAGES CXX)
@@ -75,4 +78,5 @@ if(WATCHTOWER_INSTALL)
         ${CMAKE_CURRENT_BINARY_DIR}/watchtower-config-version.cmake
         DESTINATION ${watchtower_config_dir}
     )
+    install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/doc/watchtower)
 endif()

@@ -1,4 +1,5 @@
 // Copyright 2026 Laurence Bradshaw
+// SPDX-License-Identifier: BSL-1.0
 
 // Counts heap allocations to check the allocation-related MUSTs of spec section 19.
 #include <watchtower/registry.h>

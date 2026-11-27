@@ -802,7 +802,7 @@ The user guide is [guide.md](guide.md) (D23). It covers:
 | Windows / MSVC | MSVC 19.30+ (VS 2022) support and CI are their own milestone, M6 |
 | Packaging | Added in M5 (D23). Install rules export `watchtower::core` and `watchtower::scheduler` for `find_package(watchtower)`, and are generated when `WATCHTOWER_INSTALL` is on, which by default it is only for the top-level project. Before 1.0 the package accepts only requests with the same minor version. `FetchContent` needs no setup, and builds none of Watchtower's tests, examples or benchmarks. |
 | Versioning | SemVer. No ABI-stability promise before 1.0. |
-| License | Chosen before the first release |
+| License | Boost Software License 1.0 (`BSL-1.0`, D23). Every source, CMake and script file carries an SPDX line, and the gate checks it. |
 | Formatting | The owner's `.clang-format`, at the repository root |
 
 ### 22.1 Repository layout
@@ -812,6 +812,7 @@ watchtower/
 ├── CMakeLists.txt        top level: options, shared build settings, targets
 ├── CMakePresets.json     Linux presets: debug, asan, tsan, no-exceptions, gcc, release
 ├── vcpkg.json            test-only dependencies, behind the `tests` feature
+├── README.md, LICENSE, SECURITY.md
 ├── .clang-format
 ├── .clang-tidy          lint configuration (D17)
 ├── .githooks/pre-commit  the CI gate (D17)
@@ -1030,7 +1031,7 @@ For shared builds:
 - **ABI.** ABI checking with libabigail or abi-compliance-checker can be used from 1.0.
 - **Packaging smoke tests.** Once packaging lands (§22), a consumer project can be built against the installed package and through `FetchContent`.
 - **Pinned dependencies.** Test and tool dependencies can be pinned: doctest by exact version with `URL_HASH`, and CI tool versions explicitly.
-- **Repository files.** `CONTRIBUTING.md`, `SECURITY.md`, a review checklist based on §26.8, SPDX license headers (once the license is chosen), and required CI before merging to the main branch.
+- **Repository files.** `CONTRIBUTING.md`, `SECURITY.md`, a review checklist based on §26.8, SPDX license headers (once the license is chosen), and required CI before merging to the main branch. M5 adds `README.md`, `LICENSE`, `SECURITY.md` and the SPDX headers (D23); the rest wait.
 
 ### 26.10 When measures are decided
 
@@ -1548,6 +1549,13 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
     - `notify` called under the lock
     - the count's map without its mutex (tsan)
   - **Done (2026-11-27).** Every gate step passes. The integration tests and the example run in all five presets, including no-exceptions.
+- **License and repository files (stage 6, §22, §26.9).**
+  - **BSL-1.0.** It is permissive, and it requires the notice only in source copies, not in binaries. Watchtower is linked statically by default, so it ends up inside other people's executables. MIT would make them credit it in product documentation. Apache-2.0's patent grant isn't needed here, and costs more paperwork.
+  - **SPDX headers.** Every `.cpp`, `.h`, `CMakeLists.txt`, `.cmake` and `.sh` file, and the gate script, starts with the copyright line and `SPDX-License-Identifier: BSL-1.0`. A gate step fails on any file without it. The diagnostic tests now find their `// expect:` line by pattern, so it no longer has to be the first line.
+  - **Installed.** `LICENSE` is installed to `share/doc/watchtower`, and the smoke tests check it. `vcpkg.json` carries `"license": "BSL-1.0"`.
+  - **`SECURITY.md`** states that the project makes no claims or guarantees about security.
+  - **`README.md`** covers what Watchtower is and isn't, an example with its output, the targets, how to consume it, the documentation, building and the gate, and the license.
+  - **Deferred:** `CONTRIBUTING.md`, the §26.8 review checklist and `CHANGELOG.md` wait. Required CI waits for a hosted repository.
  the gate, a §26.8 API review of any public addition, the MUST audit, a coverage re-measure and benchmarks at milestone exit, and planted-bug checks of each stage's tests.
 
 ---
@@ -1559,6 +1567,7 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
 - §22 and §22.1: packaging, the `cmake/` directory and the smoke tests.
 - §8, §15, §22 and §22.1: the `watchtower::json` target and JSON schema version 1, and nlohmann-json as a test-only dependency.
 - §8, §21, §22 and §22.1: integrations are examples in `examples/integrations/` and the user guide, `docs/guide.md`, rather than targets.
+- §22, §22.1 and §26.9: the license is BSL-1.0, with SPDX headers, and the repository gains `README.md`, `LICENSE` and `SECURITY.md`.
 
 ## Changes in 0.11
 

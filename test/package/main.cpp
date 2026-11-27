@@ -1,4 +1,5 @@
 // Copyright 2026 Laurence Bradshaw
+// SPDX-License-Identifier: BSL-1.0
 
 // Uses every public header, so a header missing from the package fails to compile.
 #include <watchtower/expected.h>

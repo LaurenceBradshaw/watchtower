@@ -1,4 +1,5 @@
 // Copyright 2026 Laurence Bradshaw
+// SPDX-License-Identifier: BSL-1.0
 
 // Counts heap allocations for the scheduler's allocation measures (D21).
 #include <watchtower/scheduler.h>

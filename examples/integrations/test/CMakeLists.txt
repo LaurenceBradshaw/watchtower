@@ -1,3 +1,6 @@
+# Copyright 2026 Laurence Bradshaw
+# SPDX-License-Identifier: BSL-1.0
+
 find_package(doctest CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED) # parses the output in tests only
 

@@ -1,3 +1,6 @@
+# Copyright 2026 Laurence Bradshaw
+# SPDX-License-Identifier: BSL-1.0
+
 # Observers built only inside Watchtower's own tree (D23).
 add_library(integrations STATIC json_lines.cpp threshold.cpp)
 target_include_directories(integrations PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

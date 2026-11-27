@@ -1,3 +1,6 @@
+# Copyright 2026 Laurence Bradshaw
+# SPDX-License-Identifier: BSL-1.0
+
 find_package(doctest CONFIG REQUIRED)
 
 file(GLOB watchtower_scheduler_test_sources CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)

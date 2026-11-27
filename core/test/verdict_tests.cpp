@@ -1,4 +1,5 @@
 // Copyright 2026 Laurence Bradshaw
+// SPDX-License-Identifier: BSL-1.0
 
 #include <watchtower/outcome.h>
 #include <watchtower/verdict.h>

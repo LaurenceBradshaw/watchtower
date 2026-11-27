@@ -1,4 +1,5 @@
 // Copyright 2026 Laurence Bradshaw
+// SPDX-License-Identifier: BSL-1.0
 
 // Logs every result as a JSON line on stdout, and alerts on stderr after three failures in a row.
 #include "json_lines.h"

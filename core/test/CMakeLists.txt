@@ -1,3 +1,6 @@
+# Copyright 2026 Laurence Bradshaw
+# SPDX-License-Identifier: BSL-1.0
+
 # Recompiles core's sources with WATCHTOWER_UNIT_TESTS for the inline tests.
 find_package(doctest CONFIG REQUIRED)
 
@@ -19,12 +22,12 @@ target_link_libraries(watchtower_core_tests PRIVATE watchtower_options doctest::
 
 add_test(NAME core COMMAND watchtower_core_tests)
 
-# Each file must draw a diagnostic matching the regex in its first line.
+# Each file must draw a diagnostic matching the regex in its "// expect:" line.
 file(GLOB watchtower_core_diagnostic_sources CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/*.cpp)
 foreach(source ${watchtower_core_diagnostic_sources})
     get_filename_component(name ${source} NAME_WE)
-    file(STRINGS ${source} first_line LIMIT_COUNT 1)
-    string(REGEX REPLACE "^// expect: " "" expected_diagnostic "${first_line}")
+    file(STRINGS ${source} expect_line REGEX "^// expect: " LIMIT_COUNT 1)
+    string(REGEX REPLACE "^// expect: " "" expected_diagnostic "${expect_line}")
     add_library(diagnostic_${name} OBJECT EXCLUDE_FROM_ALL ${source})
     target_include_directories(diagnostic_${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../include)
     target_compile_features(diagnostic_${name} PRIVATE cxx_std_20)

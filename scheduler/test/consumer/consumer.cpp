@@ -1,4 +1,5 @@
 // Copyright 2026 Laurence Bradshaw
+// SPDX-License-Identifier: BSL-1.0
 
 // Compiled as user code: the scheduler header on its own, and every scheduler function.
 #include <watchtower/scheduler.h>

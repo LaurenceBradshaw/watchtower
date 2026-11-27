@@ -1,4 +1,5 @@
 // Copyright 2026 Laurence Bradshaw
+// SPDX-License-Identifier: BSL-1.0
 
 // Performance benchmarks (spec section 26.7, D19, D23). Build with the release preset.
 // Every recorded run appends to history unless the case says capacity 0; the warm-up fills it first.

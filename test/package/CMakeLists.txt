@@ -1,3 +1,6 @@
+# Copyright 2026 Laurence Bradshaw
+# SPDX-License-Identifier: BSL-1.0
+
 # A consumer project for the packaging smoke tests (section 26.9, D23). Driven by smoke.sh.
 cmake_minimum_required(VERSION 3.24)
 

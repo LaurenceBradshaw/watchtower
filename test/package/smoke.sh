@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2026 Laurence Bradshaw
+# SPDX-License-Identifier: BSL-1.0
 #
 # Packaging smoke tests (section 26.9, D23): build test/package against an installed Watchtower,
 # static and shared, and through FetchContent. Writes only under a temporary directory.
@@ -42,6 +44,7 @@ install_route()
 
     [ -f "$prefix/include/watchtower/scheduler.h" ] || fail "scheduler headers not installed ($kind)"
     [ -f "$prefix/include/watchtower/json.h" ] || fail "json headers not installed ($kind)"
+    [ -f "$prefix/share/doc/watchtower/LICENSE" ] || fail "LICENSE not installed ($kind)"
     # text files only: binaries may carry source paths in debug info
     ! grep -rqIF "$repo" "$prefix" || fail "installed files refer to the source tree ($kind)"
 

@@ -1,4 +1,5 @@
 // Copyright 2026 Laurence Bradshaw
+// SPDX-License-Identifier: BSL-1.0
 
 // Compiled as user code: the json header on its own, and every json function.
 #include <watchtower/json.h>

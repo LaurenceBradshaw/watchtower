@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2026 Laurence Bradshaw
+# SPDX-License-Identifier: BSL-1.0
 #
 # Pre-commit gate (spec section 20). Enable once with: git config core.hooksPath .githooks
 # Runs standalone too: ./.githooks/pre-commit. Bypass one commit with: git commit --no-verify
@@ -56,12 +58,23 @@ format_check()
     clang-format-18 --dry-run --Werror "${files[@]}"
 }
 
+license_check()
+{
+    mapfile -t files < <( git ls-files --cached --others --exclude-standard -- '*.cpp' '*.h' '*CMakeLists.txt' '*.cmake' '*.sh' .githooks/pre-commit | while read -r f; do [ -f "$f" ] && echo "$f"; done )
+    [ "${#files[@]}" -gt 0 ] || { echo "no sources found"; return 1; }
+    echo "${#files[@]} files"
+    local missing
+    missing="$( grep -L 'SPDX-License-Identifier: BSL-1.0' "${files[@]}" )"
+    [ -z "$missing" ] || { echo "missing license header:"; echo "$missing"; return 1; }
+}
+
 build_and_test()
 {
     cmake --build --preset "$1" && ctest --preset "$1"
 }
 
 step "clang-format" format_check
+step "license headers" license_check
 for preset in "${presets[@]}"; do
     step "build and test $preset" build_and_test "$preset"
 done

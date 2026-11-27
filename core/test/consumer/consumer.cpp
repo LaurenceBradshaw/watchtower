@@ -1,4 +1,5 @@
 // Copyright 2026 Laurence Bradshaw
+// SPDX-License-Identifier: BSL-1.0
 
 // Compiled as user code: every public header, aggregates built with designated initialisers.
 #include <watchtower/expected.h>

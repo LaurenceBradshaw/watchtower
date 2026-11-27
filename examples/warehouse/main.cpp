@@ -1,4 +1,5 @@
 // Copyright 2026 Laurence Bradshaw
+// SPDX-License-Identifier: BSL-1.0
 
 // Drives the warehouse service through one shift: customer orders, a payment provider that
 // slows down and then fails, and a customer return afterwards. See README.md.

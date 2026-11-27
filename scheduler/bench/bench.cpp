@@ -1,4 +1,5 @@
 // Copyright 2026 Laurence Bradshaw
+// SPDX-License-Identifier: BSL-1.0
 
 // Scheduler benchmarks (spec section 26.7, D21, D23). Build with the release preset.
 // Every rule's history is filled first, as in core's benchmarks.
