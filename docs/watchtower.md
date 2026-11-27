@@ -149,7 +149,8 @@ Targets (§22):
 |---|---|
 | `watchtower::core` | Components 1–5 |
 | `watchtower::scheduler` | Component 6. Depends on core. |
-| Later integrations (M5) | Machine-readable output (e.g. JSON) and example observer integrations. Each is a separate target and never part of core. |
+| `watchtower::json` | JSON output (§15). Depends on core, and on nothing else. |
+| Later integrations (M5) | Example observer integrations. Each is a separate target and never part of core. |
 
 The registry MUST NOT require a scheduler. Applications can call `run` directly.
 
@@ -571,6 +572,31 @@ The core text reporter SHOULD be human-readable. Machine-readable output is a la
 
 **Text reporter (M1).** `watchtower/text_reporter.h` declares `std::string report(std::span<const result> results, std::span<const rule_status> snapshot)`. Each result gets a header line with the outcome, severity, name, category, duration and wall-clock timestamp. Indented lines below it hold the message and context, the failure count and streak, the exception, and the diagnostics. Absent fields are omitted. `to_string(outcome)` and `to_string(severity)` in `watchtower/outcome.h` return lowercase names, and "unknown" for values outside the enumerators. The reporter's header line writes `fail` and `error` in capitals (`FAIL`, `ERROR`) so that problems stand out; `pass`, `disabled` and the severities stay lowercase. The exact format is fixed by the reporter's exact-output tests.
 
+**JSON output (M5, D23).** The `watchtower::json` target declares, in `watchtower/json.h`:
+- `std::string json::report(std::span<const result> results, std::span<const rule_status> snapshot)`, a document of the form `{"schema_version":1,"results":[...],"rules":[...]}`. It holds one object per result and one per snapshot entry, in the order given.
+- `std::string json::line(const result&)`, one result object with `"schema_version":1` as its first member, for JSON Lines logging from an observer.
+
+Schema version 1:
+- **Result object**, members in this order:
+  - `name`, `category`, `severity` and `outcome` are strings. The enumerators use `to_string`, so a value outside the known set is `"unknown"`.
+  - `sequence` is an integer, and 0 for a result that was not recorded.
+  - `started_at` is present only when a wall clock is configured. It is RFC 3339 UTC to the millisecond, truncated, e.g. `"2026-11-27T20:06:46.854Z"`.
+  - `duration_ns` is a signed integer.
+  - `message` is a string.
+  - `context` is an array of `{"key":...,"value":...}` objects, in order, with duplicates kept.
+  - `exception`, `diagnostics` and `diagnostics_error` are strings, present only when set.
+- **Rule object**, from a `rule_status`:
+  - `name`, `category` and `severity`
+  - `enabled` (boolean)
+  - integers `evaluations`, `passes`, `failures`, `errors` and `failure_streak`
+  - `last_outcome`, present only when set
+  - `max_duration_ns` and `total_duration_ns`
+- **Left out:** the `rule_id` is opaque, so names identify rules, and steady-clock times mean nothing outside the process.
+- **Encoding:** output is compact, with no whitespace and no trailing newline, and it is always valid JSON in UTF-8.
+  - Strings escape `"`, `\` and control characters: `\b \f \n \r \t`, otherwise `\u00XX` in lowercase hex. Nothing else is escaped.
+  - Each byte that is not part of a valid UTF-8 sequence becomes U+FFFD. Valid means shortest form, no surrogates, at most U+10FFFF.
+- **Schema versioning:** adding a member keeps the version. Removing, renaming or retyping a member, or changing its meaning, increments it.
+
 Diagnose callbacks are separate from the check so that expensive descriptions are generated only when the outcome is `fail` or `error` (§12.1 step 8).
 
 **Staleness (D16).** Watchtower does not define staleness in v1. Reporters and observers MAY flag a rule as stale when `now - last_evaluated` exceeds a threshold the application chooses.
@@ -768,8 +794,8 @@ MSVC and Windows CI are added in M6 (§23). Further quality-assurance measures t
 |---|---|
 | Library form | Compiled library. Static by default; honours `BUILD_SHARED_LIBS`. |
 | Build system | CMake ≥ 3.24 and `CMakePresets.json` (Ninja). The presets use the vcpkg toolchain; the CMake project itself does not require vcpkg. |
-| Targets | `watchtower::core` and `watchtower::scheduler`. Integrations are separate later targets (§8). |
-| Dependencies | Core: the C++ standard library only (LOCKED-3). Tests: doctest, through the vcpkg manifest's `tests` feature. |
+| Targets | `watchtower::core`, `watchtower::scheduler` and `watchtower::json`. Integrations are separate targets (§8). |
+| Dependencies | Every Watchtower target: the C++ standard library only (core by LOCKED-3, the others by D23). Tests: doctest, and nlohmann-json to parse the JSON target's output, through the vcpkg manifest's `tests` feature. |
 | Compilers (initial) | GCC 11+ and Clang 14+ on Linux. Primary development is on WSL. |
 | Windows / MSVC | MSVC 19.30+ (VS 2022) support and CI are their own milestone, M6 |
 | Packaging | Added in M5 (D23). Install rules export `watchtower::core` and `watchtower::scheduler` for `find_package(watchtower)`, and are generated when `WATCHTOWER_INSTALL` is on, which by default it is only for the top-level project. Before 1.0 the package accepts only requests with the same minor version. `FetchContent` needs no setup, and builds none of Watchtower's tests, examples or benchmarks. |
@@ -788,6 +814,7 @@ watchtower/
 ├── .clang-tidy          lint configuration (D17)
 ├── .githooks/pre-commit  the CI gate (D17)
 ├── cmake/                the package config file (D23)
+├── json/                 watchtower::json, with the same shape as core (D23)
 ├── docs/                 this specification and the prior-art audit
 ├── examples/             example applications, built when Watchtower is the top-level project
 ├── test/package/         packaging smoke tests: a consumer project and the script that drives it (D23)
@@ -802,7 +829,7 @@ watchtower/
 ```
 
 - `scheduler/` is added in M3 with the same shape.
-- Integration targets (M5) each get their own directory.
+- Integration targets (M5) each get their own directory, as `json/` does.
 - Windows presets are added in M6.
 
 **Build options** (all prefixed `WATCHTOWER_`):
@@ -1474,7 +1501,30 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
     - tests on by default
     - a missing version file
   - **Done (2026-11-27).** The smoke tests pass in the gate in about 22 s, and every other gate step is unchanged. Each target's headers are now a `FILE_SET HEADERS`, which also supplies its include path in the build tree.
-- **Carried over from D22:** the gate, a §26.8 API review of any public addition, the MUST audit, a coverage re-measure and benchmarks at milestone exit, and planted-bug checks of each stage's tests.
+- **JSON output (stage 4, §15).**
+  - **The writer.** It is written by hand, with no dependency. A JSON library would make every consumer of `watchtower::json` provide it, and the package config would need `find_dependency`.
+  - **Two functions.** `json::report` mirrors the text reporter. `json::line` serves observers that log JSON Lines.
+  - **Rule status separate.** Rule status goes in its own `rules` array rather than being merged into each result as the text reporter does. Nothing is lost, and consumers join on `name`.
+  - **Absent fields.** Optional members are left out rather than written as `null`, as the text reporter does.
+  - **Invalid UTF-8** is replaced byte by byte, so the output is always valid.
+  - **Adopted for testing:**
+    - exact-output tests of every field and encoding rule
+    - a seeded test that puts random bytes in every string field and parses the output
+    - a parse of real registry output
+    - a consumer-header check as C++20 and C++23
+    - `watchtower::json` in the packaging smoke tests and in clang-tidy
+  - **nlohmann-json is a test-only dependency** for parsing. It rejects invalid UTF-8 as well as invalid JSON, so the random-bytes test also proves the encoding.
+  - **Planted-bug checks.** Each of these was caught in a reference build:
+    - control characters written raw
+    - an unescaped backslash
+    - invalid UTF-8 passed through
+    - surrogates accepted
+    - a missing comma in context
+    - a cast instead of a floor for times before 1970
+    - `last_outcome` written as `null`
+  - **API review (§26.8)** of `json::report` and `json::line`. Both are `[[nodiscard]]`, take their input by `const` span or reference, and are not `noexcept`, since both allocate. `report` has the text reporter's signature in its own namespace. A future `degraded` outcome (§25) would reach the output through `to_string`, needing no writer change. Nothing changed.
+  - **Done (2026-11-27).** Every gate step passes, and the 16 JSON test cases make 3,015 assertions.
+ the gate, a §26.8 API review of any public addition, the MUST audit, a coverage re-measure and benchmarks at milestone exit, and planted-bug checks of each stage's tests.
 
 ---
 
@@ -1483,6 +1533,7 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
 - Added D23, the M5 opening: benchmarks report medians, the first §19 target's miss is accepted as environmental, and the library adds no macros.
 - §10.2 and §25: `context_value` is a class that converts from strings, `bool` and numbers.
 - §22 and §22.1: packaging, the `cmake/` directory and the smoke tests.
+- §8, §15, §22 and §22.1: the `watchtower::json` target and JSON schema version 1, and nlohmann-json as a test-only dependency.
 
 ## Changes in 0.11
 

@@ -37,10 +37,11 @@ install_route()
     echo "install, $kind"
     cmake -S "$repo" -B "$build" "${common[@]}" -DWATCHTOWER_TESTS=OFF -DBUILD_SHARED_LIBS="$shared" \
         -DCMAKE_INSTALL_PREFIX="$prefix" > "$build.log" 2>&1 || { cat "$build.log"; fail "configure watchtower ($kind)"; }
-    cmake --build "$build" --target watchtower_core watchtower_scheduler >> "$build.log" 2>&1 || { cat "$build.log"; fail "build watchtower ($kind)"; }
+    cmake --build "$build" --target watchtower_core watchtower_scheduler watchtower_json >> "$build.log" 2>&1 || { cat "$build.log"; fail "build watchtower ($kind)"; }
     cmake --install "$build" >> "$build.log" 2>&1 || { cat "$build.log"; fail "install watchtower ($kind)"; }
 
     [ -f "$prefix/include/watchtower/scheduler.h" ] || fail "scheduler headers not installed ($kind)"
+    [ -f "$prefix/include/watchtower/json.h" ] || fail "json headers not installed ($kind)"
     # text files only: binaries may carry source paths in debug info
     ! grep -rqIF "$repo" "$prefix" || fail "installed files refer to the source tree ($kind)"
 

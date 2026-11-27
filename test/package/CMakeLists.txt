@@ -19,5 +19,5 @@ endif()
 
 add_executable(smoke main.cpp)
 target_compile_options(smoke PRIVATE -Wall -Wextra -Werror)
-# scheduler only: core must arrive through it
-target_link_libraries(smoke PRIVATE watchtower::scheduler)
+# not core: it must arrive through these
+target_link_libraries(smoke PRIVATE watchtower::scheduler watchtower::json)

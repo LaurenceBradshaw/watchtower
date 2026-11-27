@@ -2,6 +2,7 @@
 
 // Uses every public header, so a header missing from the package fails to compile.
 #include <watchtower/expected.h>
+#include <watchtower/json.h>
 #include <watchtower/outcome.h>
 #include <watchtower/registry.h>
 #include <watchtower/result.h>
@@ -46,6 +47,7 @@ int main()
     std::fputs( text.c_str(), stdout );
 
     const bool ok = results.size() == 1 && results[0].outcome == watchtower::outcome::fail && observed == 1 &&
-                    text.find( "count=3" ) != std::string::npos;
+                    text.find( "count=3" ) != std::string::npos &&
+                    watchtower::json::line( results[0] ).find( R"({"key":"count","value":"3"})" ) != std::string::npos;
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

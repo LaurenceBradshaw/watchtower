@@ -51,6 +51,7 @@ endif()
 
 add_subdirectory(core)
 add_subdirectory(scheduler)
+add_subdirectory(json)
 
 if(PROJECT_IS_TOP_LEVEL)
     add_subdirectory(examples)
@@ -61,7 +62,7 @@ if(WATCHTOWER_INSTALL)
     include(CMakePackageConfigHelpers)
     set(watchtower_config_dir ${CMAKE_INSTALL_LIBDIR}/cmake/watchtower)
 
-    install(TARGETS watchtower_core watchtower_scheduler EXPORT watchtower-targets FILE_SET HEADERS)
+    install(TARGETS watchtower_core watchtower_scheduler watchtower_json EXPORT watchtower-targets FILE_SET HEADERS)
     install(EXPORT watchtower-targets NAMESPACE watchtower:: DESTINATION ${watchtower_config_dir})
 
     # before 1.0 a minor version may break the API (section 22); SameMajorVersion from 1.0
