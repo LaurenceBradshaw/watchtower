@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cstdio>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -74,6 +75,9 @@ struct catalog_item
 
 constexpr catalog_item catalog[] = { { "widget.red", 1299 }, { "widget.blue", 1299 }, { "gadget", 4999 } };
 
+// reconciliation is left out: it is only meaningful when nothing is moving
+constexpr std::string_view monitored[] = { "inventory", "payments", "orders" };
+
 } // namespace
 
 int main()
@@ -97,7 +101,7 @@ int main()
 
     std::printf( "\nshift (outcome changes seen by the health monitor):\n" );
     {
-        const warehouse::health_monitor monitor( checks, 5ms );
+        const warehouse::health_monitor monitor( checks, monitored, 5ms );
         warehouse::fulfilment           floor( orders, payments, 3, 25ms );
 
         for( int i = 0; i < 90; ++i )
@@ -123,7 +127,16 @@ int main()
     );
 
     std::printf( "\nend of shift:\n" );
-    const std::vector<watchtower::result> final = checks.run_all();
+    const std::vector<watchtower::result> final = [&checks]
+    {
+        std::vector<watchtower::result> all;
+        for( const std::string_view category : monitored )
+        {
+            const std::vector<watchtower::result> results = checks.run_category( category );
+            all.insert( all.end(), results.begin(), results.end() );
+        }
+        return all;
+    }();
     print( checks, final );
 
     std::printf( "\nreconciliation:\n" );

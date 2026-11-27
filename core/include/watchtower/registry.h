@@ -15,6 +15,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -89,6 +90,8 @@ struct registry_options
     std::function<std::chrono::system_clock::time_point()> wall_now {};
 };
 
+class scheduler;
+
 class registry
 {
 public:
@@ -138,9 +141,10 @@ private:
 
     struct entry
     {
-        rule        definition_;
-        std::size_t in_flight_ = 0; // guarded by mutex_
-        aggregates  aggregates_ {}; // guarded by mutex_
+        rule          definition_;
+        std::uint64_t registered_ = 0; // registration order, which slot indexes lose once reused
+        std::size_t   in_flight_  = 0; // guarded by mutex_
+        aggregates    aggregates_ {};  // guarded by mutex_
 
         std::vector<result> history_ {};       // ring of recorded results, guarded by mutex_
         std::size_t         history_next_ = 0; // where the next result goes once the ring is full
@@ -169,7 +173,17 @@ private:
     template <typename Predicate>
     std::vector<result> run_matching( Predicate matches );
 
+    bool is_live( rule_id id ) const noexcept;
+
+    struct selection
+    {
+        std::vector<rule_id> enabled; // in registration order
+        std::vector<rule_id> gone;
+    };
+    selection select_enabled( std::span<const rule_id> wanted ) const;
+
     friend class registration;
+    friend class scheduler;
 
     mutable std::mutex      mutex_;
     std::condition_variable idle_; // notified when an evaluation ends
@@ -182,6 +196,7 @@ private:
     registry_options                                  options_;
 
     std::uint64_t sequence_counter_ = 0;
+    std::uint64_t registrations_    = 0;
 };
 
 } // namespace watchtower

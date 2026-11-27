@@ -49,6 +49,7 @@ if(WATCHTOWER_TESTS)
 endif()
 
 add_subdirectory(core)
+add_subdirectory(scheduler)
 
 if(PROJECT_IS_TOP_LEVEL)
     add_subdirectory(examples)

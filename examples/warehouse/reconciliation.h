@@ -12,7 +12,7 @@ namespace warehouse
 {
 
 // End-of-day reconciliation between inventory and the order book. It is only meaningful
-// when nothing is moving, so its rules stay disabled except while run() executes.
+// when nothing is moving, so its rule is never scheduled and runs only when run() is called.
 class reconciliation
 {
 public:

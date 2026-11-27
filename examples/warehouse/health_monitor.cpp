@@ -4,25 +4,36 @@
 
 #include <watchtower/text_reporter.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <span>
 
 namespace warehouse
 {
 
-health_monitor::health_monitor( watchtower::registry& checks, std::chrono::milliseconds interval )
+health_monitor::health_monitor(
+    watchtower::registry& checks, std::span<const std::string_view> categories, std::chrono::milliseconds interval
+)
     : checks_( checks ),
+      schedule_( checks ),
       interval_( interval ),
-      started_( std::chrono::steady_clock::now() ),
-      thread_( [this]( std::stop_token stop ) { watch( stop ); } )
+      started_( std::chrono::steady_clock::now() )
 {
+    for( const watchtower::rule_status& status : checks_.snapshot() )
+    {
+        if( std::ranges::find( categories, status.category ) != categories.end() )
+        {
+            static_cast<void>( schedule_.every( status.id, interval_ ) );
+        }
+    }
+    thread_ = std::jthread( [this]( std::stop_token stop ) { watch( stop ); } );
 }
 
 void health_monitor::watch( const std::stop_token& stop )
 {
     while( !stop.stop_requested() )
     {
-        for( const watchtower::result& r : checks_.run_all() )
+        for( const watchtower::result& r : schedule_.poll( std::chrono::steady_clock::now() ) )
         {
             const auto previous = last_.find( r.name );
             if( previous != last_.end() && previous->second != r.outcome )

@@ -17,10 +17,7 @@ reconciliation::reconciliation( watchtower::registry& checks, const inventory& s
 
 std::vector<watchtower::result> reconciliation::run()
 {
-    static_cast<void>( checks_.enable( books_check_.id() ) );
-    std::vector<watchtower::result> results = checks_.run_category( "reconciliation" );
-    static_cast<void>( checks_.disable( books_check_.id() ) );
-    return results;
+    return { checks_.run( books_check_.id() ).value() }; // the registration keeps the id valid
 }
 
 watchtower::rule reconciliation::books_rule()
@@ -31,7 +28,6 @@ watchtower::rule reconciliation::books_rule()
         .severity    = watchtower::severity::critical,
         .description = "Reserved, shipped and returned units agree between inventory and the order book.",
         .check       = [this] { return books_balance(); },
-        .enabled     = false,
     };
 }
 

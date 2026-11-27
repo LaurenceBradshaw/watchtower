@@ -1,6 +1,6 @@
-# Warehouse: Watchtower at M1
+# Warehouse: Watchtower at M3
 
-A small order-fulfilment service. Customers place orders, worker threads take payment and ship them, a sweep redelivers orders whose worker seems to have died, and a health monitor evaluates every invariant while the work goes on. After the shift, customer service accepts a return and the books are reconciled.
+A small order-fulfilment service. Customers place orders, worker threads take payment and ship them, a sweep redelivers orders whose worker seems to have died, and a health monitor evaluates the invariants on a schedule while the work goes on. After the shift, customer service accepts a return and the books are reconciled.
 
 The code contains three ordinary defects of the kind these invariants exist to catch, and during the shift the payment provider slows down and then fails. Watchtower reports all of it, and each report carries enough context to find the cause.
 
@@ -14,7 +14,7 @@ The service is everything except `main.cpp`, which only drives it: it plays the 
 | `orders.*` | The order ledger and work queue, with the statistics shown on the dashboard |
 | `payments.h` | The client for the payment provider's API |
 | `fulfilment.*` | Worker threads that charge and ship orders, and the redelivery sweep |
-| `health_monitor.*` | Evaluates every invariant on an interval and logs each change of outcome |
+| `health_monitor.*` | Puts the inventory, payments and orders invariants on a `watchtower::scheduler` period, polls it, and logs each change of outcome |
 | `reconciliation.*` | The end-of-day check that inventory and the order book agree |
 
 ## Running it
@@ -46,7 +46,7 @@ The program exits with status 1 because critical invariants are broken. It is no
 | `orders.stats_match_ledger` | error | `order_book` | The dashboard statistics, kept incrementally, agree with the order ledger |
 | `reconciliation.books_balance` | critical | `reconciliation` | Reserved, shipped and returned units agree between inventory and the order book |
 
-`reconciliation.books_balance` spans two components and is only meaningful when nothing is moving, so it is registered disabled and enabled only while the reconciliation runs.
+`reconciliation.books_balance` spans two components and is only meaningful when nothing is moving, so the health monitor never schedules it. It runs only when the reconciliation calls `registry::run` for it.
 
 ## What it catches
 
@@ -104,9 +104,9 @@ The dashboard is visibly wrong: more orders shipped or failed than were placed. 
 - **Checks return verdicts with context.** A failure says which SKU, and which numbers disagree, not only that something is wrong (section 10.2).
 - **Exceptions become errors.** `payments.provider_reachable` throws when the provider is down, and is reported, not propagated (section 12.2).
 - **Severity is separate from outcome.** The backlog is a warning, and conservation is critical. The exit status is decided by severity.
-- **Rules can be disabled and enabled at runtime.** The reconciliation rule is registered disabled and enabled only while it runs (section 9).
-- **Concurrent evaluation is safe.** The health monitor calls `run_all` every 5 ms while workers change the state. Checks take the component's own lock, and Watchtower never holds its lock while a check runs (section 17.1).
-- **Category runs.** Reconciliation runs only the `reconciliation` category.
+- **Scheduled and on-demand rules.** The health monitor gives each monitored rule a period with `scheduler::every` and calls `scheduler::poll` in its loop (section 13). The reconciliation rule is left unscheduled and run on demand, so it never needs to be disabled and re-enabled (D21).
+- **Concurrent evaluation is safe.** The health monitor's rules run every 5 ms while workers change the state. The scheduler is used only from the monitor's thread, since it is not thread-safe. Checks take the component's own lock, and Watchtower never holds its lock while a check runs (section 17.1).
+- **Category runs.** The end-of-shift report runs the monitored categories, leaving reconciliation to report on its own.
 - **Wall-clock timestamps.** The registry is given `std::chrono::system_clock::now`, so every result carries `started_at`.
 - **The text reporter.** Every log line comes from `watchtower::report`, given the results and a `snapshot()`, so each result shows its failure count and streak (section 15).
 

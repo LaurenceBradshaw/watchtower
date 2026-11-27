@@ -143,6 +143,7 @@ expected<registration> registry::add( rule definition )
     {
         return error { errc::duplicate_name, "add: a rule named '" + d.name + "' already exists" };
     }
+    added->registered_ = ++registrations_;
 
     // reserve first, so nothing after names_.emplace can throw
     make_room( order_ );
@@ -532,6 +533,42 @@ std::optional<std::chrono::system_clock::time_point> registry::wall_now() const
         return std::nullopt;
     }
     return options_.wall_now();
+}
+
+bool registry::is_live( rule_id id ) const noexcept
+{
+    const std::lock_guard lock( mutex_ );
+    return resolve( id ) != nullptr;
+}
+
+// one lock for the whole batch; a disabled rule costs one flag check (section 19)
+registry::selection registry::select_enabled( std::span<const rule_id> wanted ) const
+{
+    selection                                      chosen;
+    std::vector<std::pair<std::uint64_t, rule_id>> by_registration;
+    by_registration.reserve( wanted.size() );
+    {
+        const std::lock_guard lock( mutex_ );
+        for( const rule_id id : wanted )
+        {
+            if( const entry* e = resolve( id ); !e )
+            {
+                chosen.gone.push_back( id );
+            }
+            else if( e->definition_.enabled )
+            {
+                by_registration.emplace_back( e->registered_, id );
+            }
+        }
+    }
+
+    std::ranges::sort( by_registration, {}, &std::pair<std::uint64_t, rule_id>::first );
+    chosen.enabled.reserve( by_registration.size() );
+    for( const auto& keyed : by_registration )
+    {
+        chosen.enabled.push_back( keyed.second );
+    }
+    return chosen;
 }
 
 registry::entry* registry::resolve( rule_id id ) const

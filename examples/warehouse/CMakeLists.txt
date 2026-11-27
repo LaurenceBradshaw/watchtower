@@ -17,7 +17,7 @@ add_executable(warehouse
     reconciliation.cpp
 )
 target_compile_features(warehouse PRIVATE cxx_std_20)
-target_link_libraries(warehouse PRIVATE watchtower::core Threads::Threads)
+target_link_libraries(warehouse PRIVATE watchtower::core watchtower::scheduler Threads::Threads)
 
 # Inside Watchtower's own build, hold the example to the project warning set.
 if(NOT PROJECT_IS_TOP_LEVEL)

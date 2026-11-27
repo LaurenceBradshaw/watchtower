@@ -1,12 +1,12 @@
 # Watchtower — Runtime Invariant Registry and Diagnostics Specification
 
 **Document status:** Ready for implementation (M0)  
-**Version:** 0.9  
+**Version:** 0.10  
 **Intended audience:** Library maintainers, implementers, reviewers, and prospective contributors  
 **Language baseline:** C++20  
 **Namespace:** `watchtower`  
 **Working repository name:** `watchtower`  
-**Decision record:** [Appendix A](#appendix-a--decision-record) (D1–D16 and the naming decision, made 2026-11-25; D17–D19 made 2026-11-26; D20 made 2026-11-27)  
+**Decision record:** [Appendix A](#appendix-a--decision-record) (D1–D16 and the naming decision, made 2026-11-25; D17–D19 made 2026-11-26; D20 and D21 made 2026-11-27)  
 **Prior-art audit:** [watchtower-prior-art.md](watchtower-prior-art.md)
 
 Conventions: when capitalised, MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as defined in RFC 2119. Code blocks show the shape of the API and its semantics. Exact headers, `noexcept` specifiers and overload sets are implementation details unless the text says otherwise.
@@ -437,6 +437,8 @@ class scheduler {
 public:
     explicit scheduler(registry& checks);                       // seeded from std::random_device
     scheduler(registry& checks, std::uint64_t seed);            // deterministic sampling
+    scheduler(const scheduler&) = delete;                       // checks may refer to it
+    scheduler& operator=(const scheduler&) = delete;
 
     expected<void> on_signal  (rule_id id, std::string_view signal);
     expected<void> every_ticks(rule_id id, std::uint64_t n);
@@ -458,11 +460,22 @@ public:
   - A rule's first `poll` after `every` sets its baseline and does not run it.
   - After that, the rule runs when `now - last_run >= period`, and then `last_run = now`.
   - Missed periods collapse into a single run.
+  - If `now` is earlier than `last_run`, the rule is not due.
+
+**Scheduling a rule again:**
+
+- A rule has at most one `every_ticks`, one `every` and one `sample`. Calling one again replaces it. `every_ticks` then counts from the new call, and `every` takes a new baseline at its next `poll`.
+- `on_signal` adds the signal to the rule's set. Subscribing to the same signal again changes nothing.
+- `sample` on a rule with no trigger is kept, and applies once a trigger is added.
+- `unschedule` removes everything the scheduler holds for the rule, sampling included. For an unknown ID it does nothing.
+- A trigger that fires for a disabled rule, or for one that sampling does not select, still counts as fired. A periodic rule's `last_run` becomes `now`, so re-enabling the rule does not run a backlog.
 
 **Sampling:**
 
 - `sample(id, p)` applies to every trigger of that rule. Each time a trigger fires, the rule is evaluated with probability `p`.
 - The generator is a `std::mt19937_64` seeded from the constructor.
+- There is one draw per rule per batch call, made only when the rule is triggered, enabled and sampled. Draws are made in rule-registration order.
+- A draw takes one output `u` of the generator and selects the rule when `(u >> 11) * 2^-53 < p`. This is specified, rather than left to `std::bernoulli_distribution`, because the distributions differ between standard libraries, and a seed must give the same selections everywhere. With `p == 1` the rule is always selected, and with `p == 0` never.
 - Without sampling, the rule always runs when triggered.
 
 **Batch semantics:**
@@ -471,6 +484,7 @@ public:
 - Rules are evaluated in rule-registration order.
 - The returned vector contains results for rules that were evaluated. Disabled rules and rules not selected by sampling are omitted.
 - A schedule whose rule has been removed is dropped the next time it would fire.
+- A check run by the scheduler may call the scheduler, including the scheduling functions and another batch. A batch chooses its rules and updates its trigger state before it evaluates any of them, so changes made by its checks apply from the next call. A nested batch that reaches a rule already running on this thread gets a recursion error for it (§12.3).
 
 **Errors:**
 
@@ -1285,7 +1299,63 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
 
     M2 costs the same as M1 within noise. The first §19 target, at most 180 ns per rule at 10,000 rules, was missed by both builds' medians in this session. The machine was slower than at M1 exit, when M1's median was 172 ns. With history off the same batch costs 84 ns per rule, so about 100 ns of the 180 ns is copying results into history slots that are out of cache.
 
+### D21 — M3 scope and quality-assurance measures
+
+*Decided 2026-11-27 (§26.10, "M3" row).*
+
+- **Scope.**
+  - The scheduler is a friend of `registry` and uses a private batch helper. The public registry API does not grow for it, so the scheduler's needs can change freely before 1.0. The alternative was a public batch run over given IDs and a `contains(id)`.
+  - Scheduling a rule again replaces its `every_ticks`, `every` or `sample`, and `on_signal` adds to a set (§13). The alternative, accumulating schedules, gave no way to remove only one of them.
+  - A trigger that fires for a disabled or sampled-out rule still counts as fired, so re-enabling a periodic rule runs no backlog. Time running backwards makes nothing due.
+  - Sampling uses a specified conversion from the generator's output, so a seed selects the same runs with every standard library.
+  - The D18 choices stand: the scheduler is not thread-safe, and has `unschedule`.
+  - Library candidate 9, running a disabled rule on demand, needs no API. An on-demand rule is enabled and left unscheduled, and the application calls `registry::run` for it. The warehouse example moves its periodic checks to `scheduler::poll`, so reconciliation stops toggling its rule.
+- **Adopted.**
+  - **Scheduler model harness (§26.2).** A plain reference model of the scheduler runs over a real registry. Seeded random sequences of scheduling calls, `signal`, `tick`, `poll` with a fake time, enable, disable and remove are applied to both, and every returned result list is compared. The seed is printed on failure.
+  - **Benchmarks (§26.7)** for `signal`, `tick` and `poll` over 10 and 10,000 schedules, to check that the linear scan allowed by §13 is enough.
+  - **Allocation test (§26.7).** A `tick` or `poll` with nothing due allocates nothing.
+  - **Concurrency test.** Under TSan, one thread drives the scheduler while others disable, enable and remove its rules and run them directly. Removed rules' schedules are dropped and nothing races.
+  - **Carried over from D20:** the MUST audit, the §26.8 API review of the scheduler, a coverage re-measure and benchmarks at milestone exit, and planted-bug checks of each stage's tests. The consumer check, clang-tidy and the gate extend to the scheduler target.
+- **Not adopted.** A libFuzzer harness (§26.5). The model harness's random sequences cover the same operations, and fuzzing would need its own build and a stored corpus.
+- **M3 exit review (2026-11-27).**
+  - **MUST audit.** The MUSTs that apply to M3 map to tests, build checks or review:
+    - "The registry MUST NOT require a scheduler" (§8): core builds and tests without the scheduler target.
+    - Rules not triggering the whole registry (§12.3): the trigger and poll tests check that only scheduled, due rules run.
+    - The disabled-rule cost (§19): reviewed in the batch helper, where a disabled rule costs one flag check. The tests check that a disabled rule is not evaluated and makes no sampling draw, and that a batch with nothing due allocates nothing.
+    - `-fno-exceptions` and TSan (§20): the scheduler builds and passes in every preset, and its concurrency test runs under TSan.
+    - "The registry MUST outlive the scheduler" (§13) is a precondition. The header now states it.
+  - **API review (§26.8)** of `scheduler`:
+    - The single-argument constructor is `explicit`, and a `const registry&` is rejected. Copying and moving are deleted.
+    - `signal`, `tick` and `poll` are not `[[nodiscard]]`, like `run_all`, because their results are recorded anyway. The scheduling calls return `expected<void>`, which warns when discarded.
+    - No function is `noexcept`, since every one may allocate or lock.
+    - The registry's public API is unchanged. The scheduler uses private members through `friend`.
+    - The §25 extensions stay open. An executor overload can be added next to the batch functions. Scheduler-computed staleness can use the period and last run the scheduler already keeps.
+    - The scheduler's private record types are in its public header, as the registry's entry type is in its own.
+    - Nothing changed apart from the precondition comment.
+  - **Coverage**, llvm-cov:
+    - Scheduler, over its own suite: 100% of lines and branches.
+    - Core, over the core and scheduler suites together: 97.9% of lines and 96.8% of branches, against 97.8% and 96.7% at M2. The missed lines are unchanged. The scheduler suite is needed for the core figure, because only it reaches the registry's scheduler helpers.
+  - **Benchmarks**, clang-18 release under WSL2, medians of 5 runs:
+
+    | Case | 10 schedules | 10,000 schedules |
+    |---|---|---|
+    | `signal`, all due, per rule | 107 | 235 |
+    | `tick`, all due, per rule | 102 | 243 |
+    | `poll`, all due, per rule | 100 | 233 |
+    | `signal`, none due, per schedule | 6.3 | 6.6 |
+    | `tick`, none due, per schedule | 1.1 | 3.4 |
+    | `poll`, none due, per schedule | 0.8 | 3.8 |
+
+    A batch costs about what `run_all` does per rule, and an idle schedule costs a few nanoseconds to skip, so the linear scan allowed by §13 is enough and no index is needed.
+
+    Core costs the same as at M2. Measured alternately with a build of the M2 commit, `run_all` at 10,000 rules has a median of 200 ns against M2's 207 ns. The first §19 target, at most 180 ns, was missed by both builds in this session, as at M2's exit. That makes it environmental for now, but the margin has gone in two sessions running, so the target should be looked at again when M5's performance work starts.
+
 ---
+
+## Changes in 0.10
+
+- Added D21, the M3 scope and quality-assurance measures, and the M3 exit review.
+- §13: what scheduling a rule again does, what a skipped run does to a period, time running backwards, the sampling draw, and calls to the scheduler from inside its own checks. The scheduler is neither copyable nor movable.
 
 ## Changes in 0.9
 
