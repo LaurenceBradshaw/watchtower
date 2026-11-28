@@ -1,12 +1,12 @@
 # Watchtower — Runtime Invariant Registry and Diagnostics Specification
 
 **Document status:** M0 to M5 implemented; M6 (MSVC and Windows) next  
-**Version:** 0.13  
+**Version:** 0.14  
 **Intended audience:** Library maintainers, implementers, reviewers, and prospective contributors  
 **Language baseline:** C++20  
 **Namespace:** `watchtower`  
 **Working repository name:** `watchtower`  
-**Decision record:** [Appendix A](#appendix-a--decision-record) (D1–D16 and the naming decision, made 2026-11-25; D17–D19 made 2026-11-26; D20–D23 made 2026-11-27)  
+**Decision record:** [Appendix A](#appendix-a--decision-record) (D1–D16 and the naming decision, made 2026-11-25; D17–D19 made 2026-11-26; D20–D23 made 2026-11-27; D24 made 2026-11-28)  
 **Prior-art audit:** [watchtower-prior-art.md](watchtower-prior-art.md)
 
 Conventions: when capitalised, MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as defined in RFC 2119. Code blocks show the shape of the API and its semantics. Exact headers, `noexcept` specifiers and overload sets are implementation details unless the text says otherwise.
@@ -354,7 +354,7 @@ template <class T> class [[nodiscard]] expected;   // also expected<void>
 ```
 
 - `watchtower::expected<T>` implements the subset of `std::expected<T, watchtower::error>` that the library needs, with identical member names: `has_value()`, `explicit operator bool()`, `value()`, `error()`, `operator*` and `operator->`.
-- When `__cpp_lib_expected` is available, it MAY become an alias for `std::expected<T, watchtower::error>`, with no source change for code that uses only that subset.
+- In 1.x it stays Watchtower's own type, under C++23 too (D24). Code that uses only this subset needs no source change if a later major version makes it an alias for `std::expected<T, watchtower::error>`.
 - Calling `value()` on an error is a caller bug. With exceptions enabled it throws `watchtower::bad_expected_access`, which derives from `std::exception`. Without exceptions it calls `std::abort()`. Code SHOULD test `has_value()` rather than depend on the exception type, because the type changes if `expected` becomes an alias for `std::expected`.
 - The library MUST build and pass its tests under `-fno-exceptions` (§20).
 
@@ -801,7 +801,7 @@ The user guide is [guide.md](guide.md) (D23). It covers:
 | Compilers | GCC 11+ and Clang 14+ on Linux. Primary development is on WSL. |
 | Windows / MSVC | MSVC 19.30+ (VS 2022) support and CI are their own milestone, M6 |
 | Packaging | Install rules export every target, under `watchtower::`, for `find_package(watchtower)` (D23). They are generated when `WATCHTOWER_INSTALL` is on, which by default it is only for the top-level project. Before 1.0 the package accepts only requests with the same minor version. `LICENSE` is installed to `share/doc/watchtower`. `FetchContent` needs no setup, and builds none of Watchtower's tests, examples or benchmarks. |
-| Versioning | SemVer. No ABI-stability promise before 1.0. |
+| Versioning | SemVer. From 1.0, source compatibility holds across 1.x and ABI compatibility across patch releases only; each minor version has its own `SOVERSION` (D24). Before 1.0 there is no compatibility promise. |
 | License | Boost Software License 1.0 (`BSL-1.0`, D23). Every source, CMake and script file carries an SPDX line, and the gate checks it. |
 | Formatting | The owner's `.clang-format`, at the repository root |
 
@@ -859,7 +859,8 @@ Warnings, sanitizer flags and the exception setting apply to Watchtower's own ta
 - **M3 — Scheduler.** The `watchtower::scheduler` target: signals, ticks, periods and sampling.
 - **M4 — Observers.** `add_observer`, `observer_registration`, and observer error handling.
 - **M5 — Integrations and hardening.** Optional output targets (e.g. JSON), observer integration examples, packaging, and performance work against the M0 baseline.
-- **M6 — Windows.** MSVC support and Windows CI.
+- **1.0 — Release.** The decisions in D24, a review of the whole public API, contract documentation on every public declaration, a full MUST audit, ABI checking, `CHANGELOG.md`, and the version switch to 1.0.0.
+- **M6 — Windows.** MSVC support and Windows CI, after 1.0 (D24).
 
 Before each milestone starts, the quality-assurance measures that apply to it are chosen from §26 and recorded in Appendix A (§26.10).
 
@@ -1028,8 +1029,8 @@ For shared builds:
 ### 26.9 Release and maintenance
 
 - **Versioning.** SemVer, with a `CHANGELOG.md`. (SemVer itself was decided in D12.)
-- **Deprecation.** A deprecation policy can be adopted, e.g. `[[deprecated]]` for at least one minor release before removal.
-- **ABI.** ABI checking with libabigail or abi-compliance-checker can be used from 1.0.
+- **Deprecation.** Adopted for 1.0 (D24): anything to be removed is `[[deprecated]]` for at least one minor release and removed only in the next major release, and `CHANGELOG.md` records both steps.
+- **ABI.** ABI checking with libabigail or abi-compliance-checker can be used from 1.0. Adopted for 1.0 (D24), against the patch-release promise.
 - **Packaging smoke tests.** A consumer project can be built against the installed package and through `FetchContent`.
 - **Pinned dependencies.** Test and tool dependencies can be pinned: doctest by exact version with `URL_HASH`, and CI tool versions explicitly.
 - **Repository files.** `CONTRIBUTING.md`, `SECURITY.md`, a review checklist based on §26.8, SPDX license headers (once the license is chosen), and required CI before merging to the main branch.
@@ -1391,7 +1392,25 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
   - Debug builds define `_LIBCPP_HARDENING_MODE_DEBUG` as well as `_GLIBCXX_ASSERTIONS`. Each standard library ignores the other's macro.
   - Tests that build times from a duration convert it to the clock's own duration first, since `system_clock::duration` is nanoseconds in libstdc++ and microseconds in libc++.
 
+### D24 — 1.0 scope and compatibility
+
+*Decided 2026-11-28 (§26.10, "1.0" row).*
+
+- **Compatibility promise.** From 1.0, source compatibility across 1.x, and ABI compatibility across patch releases only. Each minor version is its own `SOVERSION`, `1.<minor>`, and ABI checking compares each patch release with its `1.<minor>.0`.
+  - **Why not ABI across 1.x.** §25 depends on adding members to `rule`, `verdict` and `result`, which keeps source compatibility but changes their layout. `registry`'s private state is in its header. Freezing the ABI would mean an implementation-hiding layer for every class and frozen aggregates, and would close the §25 extensions.
+- **`expected` stays Watchtower's own type in 1.x**, under C++23 too (§11.3). An alias for `std::expected` changes the exception thrown by `value()`, so it would break code that catches `watchtower::bad_expected_access`. It is reconsidered when a C++23 project needs it, as a major-version change.
+- **Deprecation (§26.9).** Anything to be removed is `[[deprecated]]` for at least one minor release, and removed only in the next major release. `CHANGELOG.md` records both steps. It starts at 1.0.0 and records changes from then on; earlier history stays in git and in this specification's changelog.
+- **Platforms.** 1.0 supports Linux with GCC 11+ and Clang 14+, on libstdc++ and libc++. MSVC and Windows (M6) follow 1.0, since adding them, export markers included, needs no breaking change.
+- **Contract documentation (§26.8)** goes on each public declaration in the headers: preconditions, return value and `errc` values, complexity, thread-safety and exception guarantee.
+- **Release work.** A §26.8 review of the whole public API, including a check that every §25 extension is still addable; the contract documentation; a MUST audit of the whole specification; ABI checking in the gate against a 1.0.0 baseline; and the version switch: project and `vcpkg.json` versions, `SameMajorVersion` package compatibility, `SOVERSION`, and smoke tests that accept 1.x and reject 2.0.
+- **Deferred:** `CONTRIBUTING.md`, since the project is not open to outside contributions yet.
+
 ---
+
+## Changes in 0.14
+
+- Added D24: the 1.0 compatibility promise, `expected` staying Watchtower's own type in 1.x, the deprecation policy, Linux-only platforms for 1.0, contract documentation in the headers, and the release work.
+- §11.3, §22, §23 and §26.9 follow D24. §23 adds the 1.0 milestone before M6.
 
 ## Changes in 0.13
 
