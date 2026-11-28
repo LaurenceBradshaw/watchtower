@@ -37,6 +37,7 @@ trap 'rm -rf "$work"' EXIT
 prefix="$work/prefix"
 
 cmake -S "$repo" -B "$work/build" -G Ninja -DCMAKE_CXX_COMPILER="${CXX:-/usr/bin/clang++-18}" \
+    -DCMAKE_CXX_FLAGS="-fstandalone-debug -ffile-prefix-map=$repo=. -ffile-prefix-map=$work=." \
     -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_SHARED_LIBS=ON -DWATCHTOWER_TESTS=OFF -DWATCHTOWER_INSTALL=ON \
     -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib > "$work/build.log" 2>&1 ||
     { cat "$work/build.log"; fail "configure failed"; }
@@ -44,25 +45,26 @@ cmake --build "$work/build" --target watchtower_core watchtower_scheduler watcht
     { cat "$work/build.log"; fail "build failed"; }
 cmake --install "$work/build" >> "$work/build.log" 2>&1 || { cat "$work/build.log"; fail "install failed"; }
 
-# public headers only, so private types and internal functions are not compared
+# full type definitions in the debug info, and no paths from this machine in the baseline; not filtered by header,
+# since the debug info names the source tree and private members are part of the layout anyway
 for library in watchtower_core watchtower_scheduler watchtower_json; do
     shared="$prefix/lib/lib$library.so"
     if [ "$update" -eq 1 ]; then
         mkdir -p "$baseline"
-        abidw --headers-dir "$prefix/include" --no-corpus-path --out-file "$baseline/$library.abi" "$shared"
+        abidw --no-corpus-path --no-show-locs --out-file "$baseline/$library.abi" "$shared"
         echo "abi: wrote $baseline/$library.abi"
         continue
     fi
 
     status=0
-    abidiff --headers-dir2 "$prefix/include" "$baseline/$library.abi" "$shared" > "$work/$library.diff" || status=$?
-    # abidiff's exit status is a bit set: 1 error, 2 usage, 4 a change, 8 an incompatible change
-    if (( status & 8 )); then
-        cat "$work/$library.diff"
-        fail "$library breaks the $major.$minor ABI"
-    elif (( status & 3 )); then
+    abidiff "$baseline/$library.abi" "$shared" > "$work/$library.diff" || status=$?
+    # the exit status is a bit set: 1 error, 2 usage, 4 a change, 8 a removal; a changed layout sets only 4
+    if (( status & 3 )); then
         cat "$work/$library.diff"
         fail "abidiff failed on $library"
+    elif grep -Eq '[1-9][0-9]* (Removed|Changed)' "$work/$library.diff"; then
+        cat "$work/$library.diff"
+        fail "$library breaks the $major.$minor ABI"
     elif (( status & 4 )); then
         echo "abi: $library has compatible changes since $major.$minor.0:"
         cat "$work/$library.diff"
