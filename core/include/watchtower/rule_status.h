@@ -11,6 +11,8 @@
 
 namespace watchtower
 {
+// A rule's definition and aggregates, as returned by registry::snapshot (section 14). Only recorded results count.
+// The last_* times are steady-clock readings taken when those evaluations started.
 struct rule_status
 {
     rule_id              id {};

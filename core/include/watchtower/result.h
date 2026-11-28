@@ -13,6 +13,8 @@
 namespace watchtower
 {
 
+// One evaluation (section 10.3). Disabled results and recursion rejections are returned but not recorded: their
+// sequence is 0, their duration zero, and they reach neither history, the aggregates nor observers.
 struct result
 {
     rule_id                                              id {};

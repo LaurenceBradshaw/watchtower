@@ -15,13 +15,17 @@
 namespace watchtower
 {
 
-// character types are rejected rather than printed as numbers; signed and unsigned char are int8_t and uint8_t
+// The number types a context_value converts from: floating point, and integers other than bool and the character
+// types. signed char and unsigned char count as integers, so int8_t and uint8_t print as numbers.
 template <typename T>
 concept context_number = std::floating_point<T> ||
                          ( std::integral<T> && !std::same_as<T, bool> && !std::same_as<T, char> && !std::same_as<T, wchar_t> &&
                            !std::same_as<T, char8_t> && !std::same_as<T, char16_t> && !std::same_as<T, char32_t> );
 
-// implicit from strings, bool and numbers, so checks build context without to_string (section 10.2)
+// One context value. Text in this version; converts implicitly from strings, bool ("true" or "false") and numbers
+// (decimal integers, and the shortest text that reads back as the same floating-point value). Read it with to_string,
+// which keeps working if values become typed (section 25). Pointers other than const char*, nullptr, character types
+// and enumerations do not convert.
 class context_value
 {
 public:
@@ -37,6 +41,7 @@ public:
     {
     }
 
+    // precondition: text is not null
     context_value( const char* text )
         : text_( text )
     {
@@ -50,7 +55,6 @@ public:
     {
     }
 
-    // shortest text that reads back as the same value
     template <context_number T>
     context_value( T number )
     {
@@ -59,7 +63,7 @@ public:
         text_.assign( buffer.data(), written.ptr );
     }
 
-    friend bool operator==( const context_value&, const context_value& ) = default;
+    friend bool operator==( const context_value&, const context_value& ) = default; // compares the text
 
     friend std::string to_string( const context_value& value );
 
@@ -72,8 +76,11 @@ private:
     return value.text_;
 }
 
+// Ordered key/value pairs, in insertion order. Duplicate keys are kept.
 using context = std::vector<std::pair<std::string, context_value>>;
 
+// What a check returns (section 10.2). A default verdict is error with the message "no verdict set", so a check that
+// forgets to set one never passes. An outcome other than pass, fail or error is recorded as error.
 struct verdict
 {
     watchtower::outcome outcome = watchtower::outcome::error;
@@ -82,6 +89,7 @@ struct verdict
 
     verdict() = default;
 
+    // pass or fail with an empty message; exactly bool, so a check returning an integer or pointer does not compile
     template <std::same_as<bool> B>
     verdict( B passed )
         : outcome( passed ? watchtower::outcome::pass : watchtower::outcome::fail ),

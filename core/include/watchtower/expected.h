@@ -12,6 +12,7 @@
 namespace watchtower
 {
 
+// Why a registry or scheduler operation failed. The set is open: code that switches on it must handle unknown values.
 enum class errc
 {
     unknown_rule,
@@ -20,12 +21,14 @@ enum class errc
     scheduler_config,
 };
 
+// An API error. The message names the operation, and the rule or the requested ID.
 struct error
 {
     errc        code {};
     std::string message {};
 };
 
+// Thrown by expected::value() on an error. Without exceptions, value() calls std::abort() instead.
 class bad_expected_access : public std::exception
 {
 public:
@@ -49,7 +52,9 @@ namespace detail
 
 } // namespace detail
 
-// Subset of std::expected<T, error>; operator*, operator-> and error() are unchecked.
+// The subset of std::expected<T, error> that the library needs, with the same member names (section 11.3).
+// value() checks and throws bad_expected_access; operator*, operator-> and error() are unchecked, as in std::expected.
+// Test has_value() rather than relying on the exception type.
 template <typename T>
 class [[nodiscard]] expected
 {
@@ -136,6 +141,7 @@ public:
     }
 };
 
+// For operations that return nothing but can fail. value() checks, error() is unchecked.
 template <>
 class [[nodiscard]] expected<void>
 {

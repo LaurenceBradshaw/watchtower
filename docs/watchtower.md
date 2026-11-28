@@ -575,7 +575,7 @@ Failure count and streak are aggregate state (§14). A reporter therefore takes 
 
 The core text reporter SHOULD be human-readable. Machine-readable output is a later separate target (§8), and it MUST use a stable, versioned schema.
 
-**Text reporter (M1).** `watchtower/text_reporter.h` declares `std::string report(std::span<const result> results, std::span<const rule_status> snapshot)`. Each result gets a header line with the outcome, severity, name, category, duration and wall-clock timestamp. Indented lines below it hold the message and context, the failure count and streak, the exception, and the diagnostics. Absent fields are omitted. `to_string(outcome)` and `to_string(severity)` in `watchtower/outcome.h` return lowercase names, and "unknown" for values outside the enumerators. The reporter's header line writes `fail` and `error` in capitals (`FAIL`, `ERROR`) so that problems stand out; `pass`, `disabled` and the severities stay lowercase. The exact format is fixed by the reporter's exact-output tests.
+**Text reporter (M1).** `watchtower/text_reporter.h` declares `std::string report(std::span<const result> results, std::span<const rule_status> snapshot)`. Each result gets a header line with the outcome, severity, name, category, duration and wall-clock timestamp. Indented lines below it hold the message and context, the failure count and streak, the exception, and the diagnostics. Absent fields are omitted. `to_string(outcome)` and `to_string(severity)` in `watchtower/outcome.h` return lowercase names, and "unknown" for values outside the enumerators. The reporter's header line writes `fail` and `error` in capitals (`FAIL`, `ERROR`) so that problems stand out; `pass`, `disabled` and the severities stay lowercase. The exact format is fixed by the reporter's exact-output tests, but it is for people and is not covered by the compatibility promise: it may change in a minor release (D24). Machine-readable output is `watchtower::json`.
 
 **JSON output (M5, D23).** The `watchtower::json` target declares, in `watchtower/json.h`:
 - `std::string json::report(std::span<const result> results, std::span<const rule_status> snapshot)`, a document of the form `{"schema_version":1,"results":[...],"rules":[...]}`. It holds one object per result and one per snapshot entry, in the order given.
@@ -1406,7 +1406,8 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
 - **`expected` stays Watchtower's own type in 1.x**, under C++23 too (§11.3). An alias for `std::expected` changes the exception thrown by `value()`, so it would break code that catches `watchtower::bad_expected_access`. It is reconsidered when a C++23 project needs it, as a major-version change.
 - **Deprecation (§26.9).** Anything to be removed is `[[deprecated]]` for at least one minor release, and removed only in the next major release. `CHANGELOG.md` records both steps. It starts at 1.0.0 and records changes from then on; earlier history stays in git and in this specification's changelog.
 - **Platforms.** 1.0 supports Linux with GCC 11+ and Clang 14+, on libstdc++ and libc++. MSVC and Windows (M6) follow 1.0, since adding them, export markers included, needs no breaking change.
-- **Contract documentation (§26.8)** goes on each public declaration in the headers: preconditions, return value and `errc` values, complexity, thread-safety and exception guarantee.
+- **Contract documentation (§26.8)** is on each public declaration in the headers: preconditions, return value and `errc` values, complexity, thread-safety and exception guarantee. What applies to a whole class, such as the registry's thread-safety and exception rules, is stated once on the class.
+- **The text reporter's format** is not part of the compatibility promise, and may change in a minor release. It is for people; programs read `watchtower::json`, whose schema is versioned (§15).
 - **Release work.** A §26.8 review of the whole public API, including a check that every §25 extension is still addable; the contract documentation; a MUST audit of the whole specification; ABI checking in the gate against a 1.0.0 baseline; and the version switch: project and `vcpkg.json` versions, `SameMajorVersion` package compatibility, `SOVERSION`, and smoke tests that accept 1.x and reject 2.0.
 - **Deferred:** `CONTRIBUTING.md`, since the project is not open to outside contributions yet.
 - **API freeze review (§26.8).**
@@ -1420,6 +1421,7 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
 
 ## Changes in 0.15
 
+- §15 and D24: the text reporter's format is not covered by the compatibility promise. D24: the contract documentation is in the headers.
 - §9: public aggregates grow only by appending, from 1.0. §10.1: severities are ordered, and the set is open. §11.3: `errc` is open.
 - §14 and §15: `rule_status` and the JSON rule object carry `description`.
 - D24: the API freeze review.

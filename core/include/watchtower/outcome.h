@@ -6,6 +6,8 @@
 
 namespace watchtower
 {
+// What an evaluation found (section 10.1). The set is open: code that switches on it must handle unknown values.
+// fail: the invariant is false. error: no valid answer, e.g. the check threw. disabled: requested while disabled.
 enum class outcome
 {
     pass,
@@ -14,6 +16,8 @@ enum class outcome
     disabled
 };
 
+// How much a rule's failure matters, fixed when the rule is added. Ordered info < warning < error < critical,
+// so comparisons are meaningful. The set is open, and the underlying values are unspecified.
 enum class severity
 {
     info,
@@ -22,7 +26,7 @@ enum class severity
     critical
 };
 
-// "unknown" for values outside the enumerators, since the set is open (section 10.1)
+// The lowercase name, or "unknown" for a value outside the enumerators. The view refers to static storage.
 [[nodiscard]] constexpr std::string_view to_string( outcome o ) noexcept
 {
     switch( o )
@@ -40,6 +44,7 @@ enum class severity
     }
 }
 
+// The lowercase name, or "unknown" for a value outside the enumerators. The view refers to static storage.
 [[nodiscard]] constexpr std::string_view to_string( severity s ) noexcept
 {
     switch( s )
