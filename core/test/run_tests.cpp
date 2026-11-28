@@ -733,3 +733,32 @@ TEST_CASE( "11.2 a batch result carries the same fields as run" )
     CHECK( r.started_at == std::optional<system_clock::time_point>( system_clock::time_point {} + 5h ) );
     CHECK( r.sequence == 1 );
 }
+
+TEST_CASE( "10.1 a rule of any severity can have any outcome, and keeps its severity in the result" )
+{
+    for( const severity level : { severity::info, severity::warning, severity::error, severity::critical } )
+    {
+        for( const outcome wanted : { outcome::pass, outcome::fail, outcome::error } )
+        {
+            registry           reg;
+            const registration handle = add_rule(
+                reg,
+                { .name     = "a",
+                  .severity = level,
+                  .check    = [wanted]() -> verdict
+                  {
+                      if( wanted == outcome::pass )
+                      {
+                          return verdict::pass();
+                      }
+                      return wanted == outcome::fail ? verdict::fail() : verdict::error();
+                  } }
+            );
+
+            const result r = run_ok( reg, handle.id() );
+            CHECK( r.outcome == wanted );
+            CHECK( r.severity == level );
+            CHECK( reg.snapshot().at( 0 ).severity == level );
+        }
+    }
+}

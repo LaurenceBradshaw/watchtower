@@ -50,6 +50,14 @@ TEST_CASE( "10.1 outcome and severity have distinct enumerators" )
     }
 }
 
+TEST_CASE( "10.1 severities are ordered info, warning, error, critical" )
+{
+    static_assert( severity::info < severity::warning );
+    static_assert( severity::warning < severity::error );
+    static_assert( severity::error < severity::critical );
+    CHECK( severity::critical >= severity::error );
+}
+
 TEST_CASE( "10.2 a default-constructed verdict is an error, so a forgotten verdict never passes" )
 {
     const verdict unset;

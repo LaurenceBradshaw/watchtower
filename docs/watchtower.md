@@ -1,7 +1,7 @@
 # Watchtower — Runtime Invariant Registry and Diagnostics Specification
 
 **Document status:** M0 to M5 implemented; M6 (MSVC and Windows) next  
-**Version:** 0.15  
+**Version:** 0.16  
 **Intended audience:** Library maintainers, implementers, reviewers, and prospective contributors  
 **Language baseline:** C++20  
 **Namespace:** `watchtower`  
@@ -573,7 +573,7 @@ Reporter output must include, where available:
 
 Failure count and streak are aggregate state (§14). A reporter therefore takes results together with a `snapshot()`.
 
-The core text reporter SHOULD be human-readable. Machine-readable output is a later separate target (§8), and it MUST use a stable, versioned schema.
+The core text reporter SHOULD be human-readable. Machine-readable output is the separate `watchtower::json` target (§8), and it MUST use a stable, versioned schema.
 
 **Text reporter (M1).** `watchtower/text_reporter.h` declares `std::string report(std::span<const result> results, std::span<const rule_status> snapshot)`. Each result gets a header line with the outcome, severity, name, category, duration and wall-clock timestamp. Indented lines below it hold the message and context, the failure count and streak, the exception, and the diagnostics. Absent fields are omitted. `to_string(outcome)` and `to_string(severity)` in `watchtower/outcome.h` return lowercase names, and "unknown" for values outside the enumerators. The reporter's header line writes `fail` and `error` in capitals (`FAIL`, `ERROR`) so that problems stand out; `pass`, `disabled` and the severities stay lowercase. The exact format is fixed by the reporter's exact-output tests, but it is for people and is not covered by the compatibility promise: it may change in a minor release (D24). Machine-readable output is `watchtower::json`.
 
@@ -723,7 +723,7 @@ These are recorded in a `result`, or returned as an unrecorded result, and never
 ## 19. Performance
 
 - Registry lookup by `rule_id` MUST be O(1). Lookup by name SHOULD be efficient for many rules.
-- A disabled rule MUST cost no more than one enabled-flag check when a category or scheduler run reaches it, and nothing when it is not requested.
+- A disabled rule MUST cost no more than one enabled-flag check in a batch that scans it, and nothing in an operation that does not. `run_category` and `run_all` scan every rule; `run` and the scheduler's batches reach only the rules they name or find due.
 - History MUST be bounded.
 - Callback duration MUST be measured with a monotonic clock that is injectable for tests.
 - Benchmarks should include small rule sets and thousands of registered rules.
@@ -1410,6 +1410,11 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
 - **The text reporter's format** is not part of the compatibility promise, and may change in a minor release. It is for people; programs read `watchtower::json`, whose schema is versioned (§15).
 - **Release work.** A §26.8 review of the whole public API, including a check that every §25 extension is still addable; the contract documentation; a MUST audit of the whole specification; ABI checking in the gate against a 1.0.0 baseline; and the version switch: project and `vcpkg.json` versions, `SameMajorVersion` package compatibility, `SOVERSION`, and smoke tests that accept 1.x and reject 2.0.
 - **Deferred:** `CONTRIBUTING.md`, since the project is not open to outside contributions yet.
+- **MUST audit.** Every MUST and MUST NOT, and every §20 test category, maps to an automated test or a build check, except these, which are checked by review:
+  - The registry outlives its scheduler and its handles (§13, §17.3). These are preconditions; debug builds assert on live handles, and doctest has no death tests.
+  - `rule_id` lookup is O(1) (§19): `resolve` indexes a vector, and the `run` benchmark does not grow with the number of rules.
+  - The core performs no automatic repair (§16), and observer code is safe for concurrent calls (§16), which is a requirement on users that the examples meet.
+  - Documentation and examples use designated initialisers (§9), and members that share their type's name qualify the type (§11.1), which the GCC build enforces.
 - **API freeze review (§26.8).**
   - `rule_status` carries the rule's `description`, and so does the JSON rule object, as an added member within schema version 1, so a rule's description can be read back.
   - `severity` is ordered and open, and `errc` is open (§10.1, §11.3). Both are cheap to promise now, and adding a value later would otherwise break exhaustive `switch`es.
@@ -1418,6 +1423,10 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
   - Left for 1.x, since each is additive: `registry::status(id)` for one rule's status without copying the whole snapshot, `bad_expected_access::error()`, `expected::value_or`, ordering for `rule_id`, and a default-constructible `registration`.
 
 ---
+
+## Changes in 0.16
+
+- §15: machine-readable output is the `watchtower::json` target. §19: the disabled-rule cost is stated per kind of operation. D24: the MUST audit.
 
 ## Changes in 0.15
 
