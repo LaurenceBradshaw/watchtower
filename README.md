@@ -79,6 +79,7 @@ It needs CMake 3.24 or later and GCC 11+ or Clang 14+ on Linux. MSVC support is 
 
 - [User guide](docs/guide.md): how to register, run, schedule and report on checks, threads and lifetime, and integrations.
 - [Specification](docs/watchtower.md): exact behaviour, and the decision record.
+- [Changelog](CHANGELOG.md): changes from 1.0.0 on, and the compatibility and deprecation promises.
 - [Examples](examples/): `warehouse`, a small service with real defects for Watchtower to catch, and `integrations`, observers for JSON Lines logging and failure thresholds.
 
 ## Building and testing
@@ -91,7 +92,7 @@ cmake --build --preset debug
 ctest --preset debug
 ```
 
-The other presets are `asan`, `tsan`, `no-exceptions`, `gcc`, `libcxx` and `release`. `./.githooks/pre-commit` runs the whole gate: formatting, license headers, every preset, the packaging smoke tests and clang-tidy. To run it on each commit, enable it once with `git config core.hooksPath .githooks`.
+The other presets are `asan`, `tsan`, `no-exceptions`, `gcc`, `libcxx` and `release`. `./.githooks/pre-commit` runs the whole gate: formatting, license headers, every preset, the packaging smoke tests, the ABI check and clang-tidy. To run it on each commit, enable it once with `git config core.hooksPath .githooks`.
 
 ## License
 

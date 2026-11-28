@@ -1,7 +1,7 @@
 # Watchtower — Runtime Invariant Registry and Diagnostics Specification
 
 **Document status:** M0 to M5 implemented; M6 (MSVC and Windows) next  
-**Version:** 0.16  
+**Version:** 0.17  
 **Intended audience:** Library maintainers, implementers, reviewers, and prospective contributors  
 **Language baseline:** C++20  
 **Namespace:** `watchtower`  
@@ -817,7 +817,7 @@ watchtower/
 ├── CMakeLists.txt        top level: options, shared build settings, targets
 ├── CMakePresets.json     Linux presets: debug, asan, tsan, no-exceptions, gcc, libcxx, release
 ├── vcpkg.json            test-only dependencies, behind the `tests` feature
-├── README.md, LICENSE, SECURITY.md
+├── README.md, CHANGELOG.md, LICENSE, SECURITY.md
 ├── .clang-format
 ├── .clang-tidy          lint configuration (D17)
 ├── .githooks/pre-commit  the CI gate (D17)
@@ -826,6 +826,7 @@ watchtower/
 ├── docs/                 this specification, the prior-art audit and the user guide
 ├── examples/             the warehouse application and the integration observers, built when Watchtower is the top-level project
 ├── test/package/         packaging smoke tests: a consumer project and the script that drives it (D23)
+├── test/abi/             the ABI check, and one baseline per minor version from 1.0 (D24)
 └── core/                 watchtower::core
     ├── CMakeLists.txt
     ├── include/watchtower/   public headers
@@ -1267,7 +1268,7 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
   - **Milestone exit review.** The MUST audit, a §26.8 API review of the milestone's public additions, a coverage re-measure and the benchmarks.
   - **Planted-bug checks** in place of mutation testing. Each set of new tests is run against a reference implementation with deliberately planted bugs, and must catch every one.
 - **Not adopted.** A TLA+ model of §17.3: the protocol is small, and is covered by TSan and stress tests. Formal mutation testing with Mull: the planted-bug checks cover the same need at a fraction of the cost.
-- **CI.** There is no CI host. `.githooks/pre-commit`, enabled with `git config core.hooksPath .githooks`, is the gate. It runs the formatting and license-header checks, builds and tests the debug, asan, tsan, no-exceptions, gcc and libcxx presets, builds release with `-Werror`, runs the packaging smoke tests, and runs clang-tidy. A hosted workflow can call the same script once a remote exists.
+- **CI.** There is no CI host. `.githooks/pre-commit`, enabled with `git config core.hooksPath .githooks`, is the gate. It runs the formatting and license-header checks, builds and tests the debug, asan, tsan, no-exceptions, gcc and libcxx presets, builds release with `-Werror`, runs the packaging smoke tests and the ABI check, and runs clang-tidy. A hosted workflow can call the same script once a remote exists.
 - **Deviation from §20.** GCC's AddressSanitizer does not run under WSL2, so ASan, UBSan and TSan run with Clang only. GCC builds and runs the suite without sanitizers.
 
 ### D18 — Choices made while applying the decisions
@@ -1410,6 +1411,8 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
 - **The text reporter's format** is not part of the compatibility promise, and may change in a minor release. It is for people; programs read `watchtower::json`, whose schema is versioned (§15).
 - **Release work.** A §26.8 review of the whole public API, including a check that every §25 extension is still addable; the contract documentation; a MUST audit of the whole specification; ABI checking in the gate against a 1.0.0 baseline; and the version switch: project and `vcpkg.json` versions, `SameMajorVersion` package compatibility, `SOVERSION`, and smoke tests that accept 1.x and reject 2.0.
 - **Deferred:** `CONTRIBUTING.md`, since the project is not open to outside contributions yet.
+- **ABI check (§26.9).** `test/abi/check.sh`, in the gate, builds and installs the shared libraries and compares each with `test/abi/<major>.<minor>/`, the `abidw` baseline taken at that minor version's `.0` release, using libabigail's `abidiff` restricted to the installed public headers. An incompatible change fails the gate. A compatible one, such as an added function, is reported and passes. `--update` writes the baseline, and only at a `.0` version. Before 1.0 the check does nothing, since there is no ABI promise.
+- **`CHANGELOG.md`** states the compatibility and deprecation promises, and lists changes from 1.0.0 on.
 - **MUST audit.** Every MUST and MUST NOT, and every §20 test category, maps to an automated test or a build check, except these, which are checked by review:
   - The registry outlives its scheduler and its handles (§13, §17.3). These are preconditions; debug builds assert on live handles, and doctest has no death tests.
   - `rule_id` lookup is O(1) (§19): `resolve` indexes a vector, and the `run` benchmark does not grow with the number of rules.
@@ -1423,6 +1426,10 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
   - Left for 1.x, since each is additive: `registry::status(id)` for one rule's status without copying the whole snapshot, `bad_expected_access::error()`, `expected::value_or`, ordering for `rule_id`, and a default-constructible `registration`.
 
 ---
+
+## Changes in 0.17
+
+- §22.1 and D24: `CHANGELOG.md`, and the ABI check in `test/abi/`. D17: the gate runs the ABI check.
 
 ## Changes in 0.16
 
