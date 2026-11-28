@@ -16,6 +16,7 @@ struct rule_status
     rule_id              id {};
     std::string          name {};
     std::string          category {};
+    std::string          description {};
     watchtower::severity severity = watchtower::severity::error;
     bool                 enabled {};
 

@@ -249,6 +249,7 @@ void add_rule( std::string& out, const rule_status& s )
     out += '{';
     add_string_member( out, "name", s.name );
     add_string_member( out, "category", s.category );
+    add_string_member( out, "description", s.description );
     add_string_member( out, "severity", to_string( s.severity ) );
     add_key( out, "enabled" );
     out += s.enabled ? "true" : "false";

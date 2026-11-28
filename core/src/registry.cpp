@@ -315,6 +315,7 @@ std::vector<rule_status> registry::snapshot() const
                 .id             = rule_id( index, s.generation_ ),
                 .name           = e.definition_.name,
                 .category       = e.definition_.category,
+                .description    = e.definition_.description,
                 .severity       = e.definition_.severity,
                 .enabled        = e.definition_.enabled,
                 .evaluations    = a.evaluations,

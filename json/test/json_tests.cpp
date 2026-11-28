@@ -297,6 +297,7 @@ TEST_CASE( "15 json::report writes the schema version, the results and the rules
         {
               .name           = "orders.backlog",
               .category       = "orders",
+              .description    = "Waiting orders \"stay\" under the limit.",
               .severity       = severity::warning,
               .enabled        = true,
               .evaluations    = 7,
@@ -320,10 +321,11 @@ TEST_CASE( "15 json::report writes the schema version, the results and the rules
     CHECK(
         watchtower::json::report( results, rules ) ==
         R"({"schema_version":1,"results":[)" + object_full + "," + object_plain + "]," +
-            R"("rules":[{"name":"orders.backlog","category":"orders","severity":"warning","enabled":true,)"
+            R"("rules":[{"name":"orders.backlog","category":"orders","description":"Waiting orders \"stay\" under the limit.",)"
+            R"("severity":"warning","enabled":true,)"
             R"("evaluations":7,"passes":6,"failures":1,"errors":0,"failure_streak":1,"last_outcome":"fail",)"
             R"("max_duration_ns":3100,"total_duration_ns":9000},)"
-            R"({"name":"never.ran","category":"","severity":"error","enabled":false,)"
+            R"({"name":"never.ran","category":"","description":"","severity":"error","enabled":false,)"
             R"("evaluations":0,"passes":0,"failures":0,"errors":0,"failure_streak":0,)"
             R"("max_duration_ns":0,"total_duration_ns":0}]})"
     );
@@ -351,8 +353,8 @@ TEST_CASE( "15 counters are written exactly, up to the largest uint64" )
 TEST_CASE( "15 a report of real registry output is valid JSON with one rule entry per snapshot entry" )
 {
     watchtower::registry checks( { .wall_now = [] { return system_clock::time_point {} + 1500ms; } } );
-    auto                 a = checks.add( { .name = "a", .category = "c", .check = [] { return true; } } ).value();
-    auto                 b = checks
+    auto a = checks.add( { .name = "a", .category = "c", .description = "always", .check = [] { return true; } } ).value();
+    auto b = checks
                  .add(
                      { .name     = "b",
                        .check    = [] { return watchtower::verdict::fail( "over", { { "n", 3 } } ); },
@@ -370,8 +372,9 @@ TEST_CASE( "15 a report of real registry output is valid JSON with one rule entr
     CHECK( out.find( R"("started_at":"1970-01-01T00:00:01.500Z")" ) != std::string::npos );
     CHECK( out.find( R"("diagnostics":"line one\nline two")" ) != std::string::npos );
     CHECK(
-        out.find( R"({"name":"a","category":"c","severity":"error","enabled":true,"evaluations":1,"passes":1,)" ) !=
-        std::string::npos
+        out.find(
+            R"({"name":"a","category":"c","description":"always","severity":"error","enabled":true,"evaluations":1,"passes":1,)"
+        ) != std::string::npos
     );
     CHECK( out.find( R"("failures":1,"errors":0,"failure_streak":1,"last_outcome":"fail",)" ) != std::string::npos );
 }

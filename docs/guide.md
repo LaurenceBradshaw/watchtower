@@ -86,7 +86,7 @@ A check returns `bool` or `watchtower::verdict`. Return a `verdict` to explain a
   - `fail`: it does not.
   - `error`: the check could not answer. It threw, returned `verdict::error`, or returned a default `verdict`.
   - `disabled`: the rule was asked to run while disabled.
-- **Severity** is fixed when the rule is added, and says how much a failure matters: `info`, `warning`, `error` or `critical`. It is independent of the outcome. To escalate, register two rules, e.g. a `warning` soft limit and a `critical` hard limit.
+- **Severity** is fixed when the rule is added, and says how much a failure matters: `info`, `warning`, `error` or `critical`, in that order, so `r.severity >= watchtower::severity::error` works. It is independent of the outcome. To escalate, register two rules, e.g. a `warning` soft limit and a `critical` hard limit.
 - **Unknown outcomes.** More outcomes may be added later, so a `switch` on `outcome` needs a `default:` branch.
 - **Exceptions.** An exception from a check is caught, the outcome is `error`, and `result::exception` holds its `what()`. Other rules in the same batch still run.
 - **Context** is an ordered list of key/value pairs. Values convert from strings, `bool` and numbers, so no `std::to_string` is needed. Code that reads a value uses `watchtower::to_string`.
@@ -118,7 +118,7 @@ Its text goes in `result::diagnostics`. If it throws, the outcome is unchanged a
 
 The registry keeps, per rule, the last 32 results and running counts. Change the depth with `registry_options::history_capacity`, and keep only failures with `history_retention = watchtower::retention::non_pass`.
 
-- `snapshot()` returns a `rule_status` for every rule: evaluations, passes, failures, errors, `failure_streak`, `last_outcome`, the `last_*` times and durations (§14).
+- `snapshot()` returns a `rule_status` for every rule: its name, category, description and severity, evaluations, passes, failures, errors, `failure_streak`, `last_outcome`, the `last_*` times and durations (§14).
 - `history( id )` returns that rule's stored results, oldest first.
 - `clear( id )` and `clear_all()` reset history and counts, and keep the rule and its enabled state.
 

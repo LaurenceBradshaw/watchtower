@@ -97,6 +97,7 @@ TEST_CASE( "14 rule_status has the documented member types" )
     static_assert( std::is_same_v<decltype( rule_status::id ), rule_id> );
     static_assert( std::is_same_v<decltype( rule_status::name ), std::string> );
     static_assert( std::is_same_v<decltype( rule_status::category ), std::string> );
+    static_assert( std::is_same_v<decltype( rule_status::description ), std::string> );
     static_assert( std::is_same_v<decltype( rule_status::severity ), severity> );
     static_assert( std::is_same_v<decltype( rule_status::enabled ), bool> );
     static_assert( std::is_same_v<decltype( rule_status::evaluations ), std::uint64_t> );
@@ -139,7 +140,9 @@ TEST_CASE( "14 the snapshot lists every rule's identity in registration order" )
 {
     registry           reg;
     const registration c =
-        add_rule( reg, { .name = "c", .category = "x", .severity = severity::critical, .check = [] { return true; } } );
+        add_rule( reg, { .name = "c", .category = "x", .severity = severity::critical, .description = "c holds", .check = [] {
+                            return true;
+                        } } );
     const registration a = add_rule( reg, { .name = "a", .check = [] { return true; }, .enabled = false } );
     const registration b =
         add_rule( reg, { .name = "b", .category = "y", .severity = severity::info, .check = [] { return true; } } );
@@ -150,10 +153,12 @@ TEST_CASE( "14 the snapshot lists every rule's identity in registration order" )
     CHECK( names_of( statuses ) == std::vector<std::string> { "c", "a", "b" } );
     CHECK( statuses[0].id == c.id() );
     CHECK( statuses[0].category == "x" );
+    CHECK( statuses[0].description == "c holds" );
     CHECK( statuses[0].severity == severity::critical );
     CHECK( statuses[0].enabled );
     CHECK( statuses[1].id == a.id() );
     CHECK( statuses[1].category.empty() );
+    CHECK( statuses[1].description.empty() );
     CHECK( statuses[1].severity == severity::error );
     CHECK_FALSE( statuses[1].enabled );
     CHECK( statuses[2].id == b.id() );

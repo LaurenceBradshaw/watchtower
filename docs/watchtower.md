@@ -1,7 +1,7 @@
 # Watchtower — Runtime Invariant Registry and Diagnostics Specification
 
 **Document status:** M0 to M5 implemented; M6 (MSVC and Windows) next  
-**Version:** 0.14  
+**Version:** 0.15  
 **Intended audience:** Library maintainers, implementers, reviewers, and prospective contributors  
 **Language baseline:** C++20  
 **Namespace:** `watchtower`  
@@ -181,6 +181,7 @@ struct rule {
 - **Enabled.** The initial state. After registration it is changed with `enable`/`disable`. It is configuration, not history, so clearing history or counters never changes it.
 - **Invalid definitions.** An invalid name, an invalid category, or an empty `check` is rejected with `errc::invalid_definition`. A duplicate name is rejected with `errc::duplicate_name`.
 - **Construction.** `rule` is an aggregate. Documentation and examples MUST construct it with designated initialisers. Positional aggregate initialisation is not supported, so that members can be added later (§25).
+- **Growth.** From 1.0, new members of a public aggregate (`rule`, `registry_options`, `result`, `rule_status`) are only ever appended, each with a default member initialiser, so existing designated initialisers keep compiling (D24, §25).
 - **Default member initialisers.** Every member of a public aggregate (`rule`, `registry_options`) MUST have one, even if it is just `{}`. Otherwise GCC's `-Wmissing-field-initializers` (enabled by `-Wextra`) warns whenever a designated initialiser omits that member, which breaks user builds that use `-Werror`. This was verified with GCC 12.2.
 
 `rule_id` is an opaque value made of an index and a generation counter. It is cheap to copy, equality-comparable and hashable. After a rule is removed, every operation on its ID returns `errc::unknown_rule`, even if a new rule later reuses the same index. An ID is meaningful only to the registry that issued it. Passing it to another registry is a caller error that is not detected: it returns `unknown_rule` or names an unrelated rule.
@@ -199,6 +200,8 @@ enum class severity { info, warning, error, critical };
 - `disabled` means the rule was requested while disabled and was not evaluated.
 
 Severity is independent from outcome. A warning rule can fail; a critical rule can pass.
+
+Severities are ordered `info < warning < error < critical`, so comparisons such as `r.severity >= severity::error` are meaningful. Like `outcome`, the set is open: a later version may add a level, placed by its meaning in that order. Code that switches on `severity` MUST handle unknown values, and the underlying values are unspecified (D24).
 
 The set of `outcome` enumerators is not guaranteed to be closed. Code that switches on `outcome` MUST handle unknown values, for example with a `default:` branch. The underlying values are unspecified. This keeps `degraded` addable later (§25).
 
@@ -353,6 +356,7 @@ struct error {
 template <class T> class [[nodiscard]] expected;   // also expected<void>
 ```
 
+- The set of `errc` values is open, as for `outcome` (§10.1). Code that switches on `errc` MUST handle unknown values (D24).
 - `watchtower::expected<T>` implements the subset of `std::expected<T, watchtower::error>` that the library needs, with identical member names: `has_value()`, `explicit operator bool()`, `value()`, `error()`, `operator*` and `operator->`.
 - In 1.x it stays Watchtower's own type, under C++23 too (D24). Code that uses only this subset needs no source change if a later major version makes it an alias for `std::expected<T, watchtower::error>`.
 - Calling `value()` on an error is a caller bug. With exceptions enabled it throws `watchtower::bad_expected_access`, which derives from `std::exception`. Without exceptions it calls `std::abort()`. Code SHOULD test `has_value()` rather than depend on the exception type, because the type changes if `expected` becomes an alias for `std::expected`.
@@ -525,6 +529,7 @@ struct rule_status {
     rule_id              id;
     std::string          name;
     std::string          category;
+    std::string          description;
     watchtower::severity severity;
     bool                 enabled;
 
@@ -586,7 +591,7 @@ Schema version 1:
   - `context` is an array of `{"key":...,"value":...}` objects, in order, with duplicates kept.
   - `exception`, `diagnostics` and `diagnostics_error` are strings, present only when set.
 - **Rule object**, from a `rule_status`:
-  - `name`, `category` and `severity`
+  - `name`, `category`, `description` and `severity`, all strings
   - `enabled` (boolean)
   - integers `evaluations`, `passes`, `failures`, `errors` and `failure_streak`
   - `last_outcome`, present only when set
@@ -1404,8 +1409,20 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
 - **Contract documentation (§26.8)** goes on each public declaration in the headers: preconditions, return value and `errc` values, complexity, thread-safety and exception guarantee.
 - **Release work.** A §26.8 review of the whole public API, including a check that every §25 extension is still addable; the contract documentation; a MUST audit of the whole specification; ABI checking in the gate against a 1.0.0 baseline; and the version switch: project and `vcpkg.json` versions, `SameMajorVersion` package compatibility, `SOVERSION`, and smoke tests that accept 1.x and reject 2.0.
 - **Deferred:** `CONTRIBUTING.md`, since the project is not open to outside contributions yet.
+- **API freeze review (§26.8).**
+  - `rule_status` carries the rule's `description`, and so does the JSON rule object, as an added member within schema version 1, so a rule's description can be read back.
+  - `severity` is ordered and open, and `errc` is open (§10.1, §11.3). Both are cheap to promise now, and adding a value later would otherwise break exhaustive `switch`es.
+  - Public aggregates grow only by appending (§9), which is what keeps the §25 extensions source-compatible.
+  - The text reporter stays `watchtower::report` and the JSON one `watchtower::json::report`. Text is core's reporter, and the namespace tells the two apart.
+  - Left for 1.x, since each is additive: `registry::status(id)` for one rule's status without copying the whole snapshot, `bad_expected_access::error()`, `expected::value_or`, ordering for `rule_id`, and a default-constructible `registration`.
 
 ---
+
+## Changes in 0.15
+
+- §9: public aggregates grow only by appending, from 1.0. §10.1: severities are ordered, and the set is open. §11.3: `errc` is open.
+- §14 and §15: `rule_status` and the JSON rule object carry `description`.
+- D24: the API freeze review.
 
 ## Changes in 0.14
 
