@@ -7,7 +7,7 @@ cmake_minimum_required(VERSION 3.24)
 project(watchtower_smoke LANGUAGES CXX)
 
 set(WATCHTOWER_SMOKE_ROUTE   "find_package" CACHE STRING "find_package or fetch")
-set(WATCHTOWER_SMOKE_VERSION "0.1"          CACHE STRING "Version asked of find_package")
+set(WATCHTOWER_SMOKE_VERSION "1.0"          CACHE STRING "Version asked of find_package")
 set(WATCHTOWER_SMOKE_SOURCE  ""             CACHE PATH   "Watchtower's source tree, for the fetch route")
 
 if(WATCHTOWER_SMOKE_ROUTE STREQUAL "find_package")

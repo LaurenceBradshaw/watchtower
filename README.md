@@ -61,7 +61,7 @@ FAIL     error    pool.within_limit [pool] 0.001ms
 With an installed copy:
 
 ```cmake
-find_package(watchtower 0.1 REQUIRED)
+find_package(watchtower 1.0 REQUIRED)
 target_link_libraries(app PRIVATE watchtower::core)
 ```
 
@@ -73,7 +73,7 @@ FetchContent_Declare(watchtower GIT_REPOSITORY <url> GIT_TAG <tag>)
 FetchContent_MakeAvailable(watchtower)
 ```
 
-It needs CMake 3.24 or later and GCC 11+ or Clang 14+ on Linux. MSVC support is planned. Before 1.0, each minor version may break the API.
+It needs CMake 3.24 or later and GCC 11+ or Clang 14+ on Linux. MSVC support is planned. Releases follow SemVer: see the [changelog](CHANGELOG.md) for what each kind of release keeps compatible.
 
 ## Documentation
 

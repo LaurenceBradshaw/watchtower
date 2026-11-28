@@ -3,7 +3,7 @@
 
 cmake_minimum_required(VERSION 3.24)
 
-project(watchtower VERSION 0.1.0 LANGUAGES CXX)
+project(watchtower VERSION 1.0.0 LANGUAGES CXX)
 
 option(WATCHTOWER_TESTS      "Build the unit tests"                 ${PROJECT_IS_TOP_LEVEL})
 option(WATCHTOWER_WERROR     "Treat compiler warnings as errors"    OFF)
@@ -60,6 +60,12 @@ add_subdirectory(core)
 add_subdirectory(scheduler)
 add_subdirectory(json)
 
+# ABI compatibility holds across patch releases only, so each minor version is its own soname (D24)
+set_target_properties(watchtower_core watchtower_scheduler watchtower_json PROPERTIES
+    VERSION   ${PROJECT_VERSION}
+    SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
+)
+
 if(PROJECT_IS_TOP_LEVEL)
     add_subdirectory(examples)
 endif()
@@ -72,10 +78,10 @@ if(WATCHTOWER_INSTALL)
     install(TARGETS watchtower_core watchtower_scheduler watchtower_json EXPORT watchtower-targets FILE_SET HEADERS)
     install(EXPORT watchtower-targets NAMESPACE watchtower:: DESTINATION ${watchtower_config_dir})
 
-    # before 1.0 a minor version may break the API (section 22); SameMajorVersion from 1.0
+    # source compatibility holds across a major version (D24)
     write_basic_package_version_file(
         ${CMAKE_CURRENT_BINARY_DIR}/watchtower-config-version.cmake
-        COMPATIBILITY SameMinorVersion
+        COMPATIBILITY SameMajorVersion
     )
     install(FILES
         cmake/watchtower-config.cmake

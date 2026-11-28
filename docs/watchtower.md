@@ -1,7 +1,7 @@
 # Watchtower — Runtime Invariant Registry and Diagnostics Specification
 
-**Document status:** M0 to M5 implemented; M6 (MSVC and Windows) next  
-**Version:** 0.17  
+**Document status:** Describes Watchtower 1.0.0; M6 (MSVC and Windows) is next  
+**Version:** 0.18  
 **Intended audience:** Library maintainers, implementers, reviewers, and prospective contributors  
 **Language baseline:** C++20  
 **Namespace:** `watchtower`  
@@ -805,7 +805,7 @@ The user guide is [guide.md](guide.md) (D23). It covers:
 | Dependencies | Every Watchtower target: the C++ standard library only (core by LOCKED-3, the others by D23). Tests: doctest, and nlohmann-json to parse the JSON target's output, through the vcpkg manifest's `tests` feature. |
 | Compilers | GCC 11+ and Clang 14+ on Linux. Primary development is on WSL. |
 | Windows / MSVC | MSVC 19.30+ (VS 2022) support and CI are their own milestone, M6 |
-| Packaging | Install rules export every target, under `watchtower::`, for `find_package(watchtower)` (D23). They are generated when `WATCHTOWER_INSTALL` is on, which by default it is only for the top-level project. Before 1.0 the package accepts only requests with the same minor version. `LICENSE` is installed to `share/doc/watchtower`. `FetchContent` needs no setup, and builds none of Watchtower's tests, examples or benchmarks. |
+| Packaging | Install rules export every target, under `watchtower::`, for `find_package(watchtower)` (D23). They are generated when `WATCHTOWER_INSTALL` is on, which by default it is only for the top-level project. The package accepts a request for any version with the same major version, up to the installed one. Shared libraries are named `lib<target>.so.<major>.<minor>` (D24). `LICENSE` is installed to `share/doc/watchtower`. `FetchContent` needs no setup, and builds none of Watchtower's tests, examples or benchmarks. |
 | Versioning | SemVer. From 1.0, source compatibility holds across 1.x and ABI compatibility across patch releases only; each minor version has its own `SOVERSION` (D24). Before 1.0 there is no compatibility promise. |
 | License | Boost Software License 1.0 (`BSL-1.0`, D23). Every source, CMake and script file carries an SPDX line, and the gate checks it. |
 | Formatting | The owner's `.clang-format`, at the repository root |
@@ -1372,7 +1372,7 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
   - The package is versioned `SameMinorVersion` until 1.0, since a minor version may break the API before then, and `SameMajorVersion` after. Shared builds carry no `SOVERSION` before 1.0 (D12).
   - `WATCHTOWER_INSTALL` defaults to on only for the top-level project, so a `FetchContent` consumer installs nothing of Watchtower's.
   - Each target's headers are a `FILE_SET HEADERS`, which supplies the include path in the build tree and the install rules for the headers.
-  - **Packaging smoke tests (§26.9)**, in the gate. `test/package/smoke.sh` builds a consumer project that links `watchtower::scheduler` and `watchtower::json` but not core, against static and shared installs and through `FetchContent`. It checks that no installed text file names the source tree, that requests for 0.0 and 0.2 both reject 0.1, that the headers and `LICENSE` are installed, and that a `FetchContent` build skips Watchtower's tests, examples and benchmarks.
+  - **Packaging smoke tests (§26.9)**, in the gate. `test/package/smoke.sh` builds a consumer project that links `watchtower::scheduler` and `watchtower::json` but not core, against static and shared installs and through `FetchContent`. It checks that no installed text file names the source tree, that requests for 0.1, 1.1 and 2.0 all reject 1.0, that a shared install's soname is `<major>.<minor>`, that the headers and `LICENSE` are installed, and that a `FetchContent` build skips Watchtower's tests, examples and benchmarks.
 - **JSON output (§15).**
   - **A hand-written writer.** A JSON library would make every consumer of `watchtower::json` provide it, and the package config would need `find_dependency`.
   - **Two functions.** `json::report` mirrors the text reporter. `json::line` serves observers that log JSON Lines.
@@ -1429,6 +1429,10 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
   - Left for 1.x, since each is additive: `registry::status(id)` for one rule's status without copying the whole snapshot, `bad_expected_access::error()`, `expected::value_or`, ordering for `rule_id`, and a default-constructible `registration`.
 
 ---
+
+## Changes in 0.18
+
+- Watchtower is version 1.0.0. §22: the package accepts the same major version, and each minor version is its own soname. D23: what the smoke tests check at 1.0.
 
 ## Changes in 0.17
 

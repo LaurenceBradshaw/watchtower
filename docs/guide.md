@@ -15,7 +15,7 @@ Watchtower is three CMake targets. None of them has a dependency beyond the C++ 
 Installed:
 
 ```cmake
-find_package(watchtower 0.1 REQUIRED)
+find_package(watchtower 1.0 REQUIRED)
 target_link_libraries(app PRIVATE watchtower::scheduler watchtower::json)
 ```
 
@@ -27,7 +27,7 @@ FetchContent_Declare(watchtower GIT_REPOSITORY <url> GIT_TAG <tag>)
 FetchContent_MakeAvailable(watchtower)
 ```
 
-Before 1.0, a minor version can break compatibility, so `find_package(watchtower 0.1)` accepts 0.1.x only. Watchtower's own tests, examples and benchmarks are built only when it is the top-level project.
+`find_package(watchtower 1.0)` accepts any 1.x release. Source compatibility holds across 1.x, and ABI compatibility across patch releases. Watchtower's own tests, examples and benchmarks are built only when it is the top-level project.
 
 ## Quick start
 

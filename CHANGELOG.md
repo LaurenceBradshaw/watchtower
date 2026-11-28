@@ -11,6 +11,6 @@ This file starts at 1.0.0. Earlier changes are in the git history, and the speci
 
 ## [Unreleased]
 
-## 1.0.0
+## 1.0.0 - 2026-11-28
 
 First stable release.

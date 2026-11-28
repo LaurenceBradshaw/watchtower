@@ -12,6 +12,7 @@ work="$( mktemp -d )"
 trap 'rm -rf "$work"' EXIT
 
 cxx="${CXX:-/usr/bin/clang++-18}"
+soversion="$( sed -n 's/^project(watchtower VERSION \([0-9]*\.[0-9]*\)\..*/\1/p' "$repo/CMakeLists.txt" )"
 common=( -G Ninja -DCMAKE_CXX_COMPILER="$cxx" -DCMAKE_BUILD_TYPE=Release )
 
 fail()
@@ -45,17 +46,22 @@ install_route()
     [ -f "$prefix/include/watchtower/scheduler.h" ] || fail "scheduler headers not installed ($kind)"
     [ -f "$prefix/include/watchtower/json.h" ] || fail "json headers not installed ($kind)"
     [ -f "$prefix/share/doc/watchtower/LICENSE" ] || fail "LICENSE not installed ($kind)"
+    if [ "$kind" = shared ]; then
+        local soname
+        soname="$( find "$prefix" -name 'libwatchtower_core.so' -exec readelf -d {} \; | sed -n 's/.*SONAME.*\[\(.*\)\]/\1/p' )"
+        [ "$soname" = "libwatchtower_core.so.$soversion" ] || fail "soname is '$soname', not libwatchtower_core.so.$soversion"
+    fi
     # text files only: binaries may carry source paths in debug info
     ! grep -rqIF "$repo" "$prefix" || fail "installed files refer to the source tree ($kind)"
 
     build_and_run_consumer "$work/consumer-$kind" -DCMAKE_PREFIX_PATH="$prefix"
 
-    # pre-1.0, a minor version is a breaking change, so neither 0.0 nor 0.2 accepts 0.1.x
+    # a major version is a breaking change, and a newer minor version than installed is not there yet
     local version
-    for version in 0.0 0.2; do
+    for version in 0.1 1.1 2.0; do
         if cmake -S "$consumer" -B "$work/consumer-$kind-$version" "${common[@]}" -DCMAKE_PREFIX_PATH="$prefix" \
             -DWATCHTOWER_SMOKE_VERSION="$version" > "$work/consumer-$kind-$version.log" 2>&1; then
-            fail "find_package(watchtower $version) accepted version 0.1 ($kind)"
+            fail "find_package(watchtower $version) accepted version 1.0 ($kind)"
         fi
     done
 }
