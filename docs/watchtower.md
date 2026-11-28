@@ -1,6 +1,6 @@
 # Watchtower — Runtime Invariant Registry and Diagnostics Specification
 
-**Document status:** Ready for implementation (M0)  
+**Document status:** M0 to M5 implemented; M6 (MSVC and Windows) next  
 **Version:** 0.12  
 **Intended audience:** Library maintainers, implementers, reviewers, and prospective contributors  
 **Language baseline:** C++20  
@@ -1562,6 +1562,34 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
   - **Hardening.** Debug builds define `_LIBCPP_HARDENING_MODE_DEBUG` as well as `_GLIBCXX_ASSERTIONS`. Each standard library ignores the other's macro. A planted out-of-bounds `operator[]` aborts under the preset.
   - **Found.** Two tests built a wall-clock time by adding a steady-clock duration to `system_clock::time_point{}`. libstdc++'s `system_clock::duration` is nanoseconds, but libc++'s is microseconds, so the sum had a different type and didn't compile. Both now `duration_cast` to `system_clock::duration`. The library itself compiled unchanged.
   - **Floating-point `std::to_chars`**, which `context_value` uses, works on libc++ 18, and its tests pass.
+- **M5 exit review (2026-11-28).**
+  - **MUST audit.** The MUSTs that apply to M5 map to tests, build checks or review:
+    - Machine-readable output MUST use a stable, versioned schema (§15). Every JSON output starts with `"schema_version":1`, exact-output tests fix every member and its order, and §15 states when the version changes.
+    - Core depends only on the standard library (LOCKED-3), and by D23 so does every target. The package config has no `find_dependency`, and the smoke tests build a consumer against it with nothing else installed. The test-only dependencies sit behind vcpkg's `tests` feature.
+    - The library MUST build and pass its tests under `-fno-exceptions` (§11.3). The no-exceptions preset now also covers `watchtower::json` and the integration example.
+    - Documentation and examples MUST construct `rule` with designated initialisers (§9). The guide, the README and both examples do, by review.
+    - Code that switches on `outcome` MUST handle unknown values (§10.1). The JSON writer goes through `to_string`, and a test writes an unknown value as `"unknown"`. The integration tests' `switch` has a `default:`.
+    - Observer code MUST be safe for concurrent calls (§16). Both integration observers lock, and their four-thread tests run under TSan.
+    - §25's extensions stay open (§25): `context_value` is a class, so typed values remain addable, a new JSON member keeps the schema version, and a `degraded` outcome reaches JSON through `to_string`.
+    - The §20 CI MUSTs (ASan and UBSan, TSan, `-fno-exceptions`) are unchanged in the gate, which now also runs the `libcxx` preset and the license-header check.
+  - **API review (§26.8).** `json.h`, in stage 4. The integration observers are examples, not public API. `context_value` was reviewed in stage 2.
+  - **Coverage**, llvm-cov, core over the core and scheduler suites together: 98.2% of lines and 96.9% of branches, against 97.9% and 96.4% at M4. The rise comes from the `context_value` tests. The remaining gaps are `bad_expected_access` paths in `expected`'s other `value()` overloads, one `to_string` case, and the generation-wraparound guard in `registry.cpp`. `json.cpp` and the scheduler are at 100% of lines and branches over their own suites.
+  - **Benchmarks**, clang-18 release under WSL2, medians of 8 runs alternating with a build of the M4 commit (ddc66c8). Both builds use the current benchmark sources:
+
+    | Case | M0, ns | M4, ns | M5, ns |
+    |---|---|---|---|
+    | `run`, trivial check | 66 | 77 | 80 |
+    | `run`, 4 threads on one rule | 185 | 236 | 238 |
+    | `run_all`, 10 rules, per rule | 84 | 97 | 95 |
+    | `run_all`, 10,000 rules, per rule | 90 | 206 | 197 |
+    | `run_all`, 10,000 disabled rules, per rule | 0.7 | 0.7 | 0.7 |
+    | `poll`, 10,000 due, per rule | | 229 | 229 |
+
+    - **M4 to M5.** Every case is within the run-to-run spread, as expected: M5 changed no evaluation code. `context_value` affects only checks that build context.
+    - **M0 to M5.** The M0 figures were single runs, before history (M1) existed, and the cost since is the history and aggregates M1 and M2 added. `run_all` at 10,000 rules with history off is 86 ns, against 90 at M0, and `run` with history off is 67 ns, against 66.
+    - **The first §19 target**, at most 180 ns at 10,000 rules, was met in 1 of the 8 M5 runs and none of the M4 runs. It stays accepted as missed in this environment, as decided in stage 1, and is re-measured on the M6 Windows machines.
+  - **Planted-bug checks** were done for each stage's tests, and are recorded with the stages above.
+  - **M5 is complete.** `CONTRIBUTING.md`, the §26.8 review checklist and `CHANGELOG.md` remain deferred, and required CI waits for a hosted repository.
  the gate, a §26.8 API review of any public addition, the MUST audit, a coverage re-measure and benchmarks at milestone exit, and planted-bug checks of each stage's tests.
 
 ---
@@ -1575,6 +1603,7 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
 - §8, §21, §22 and §22.1: integrations are examples in `examples/integrations/` and the user guide, `docs/guide.md`, rather than targets.
 - §22, §22.1 and §26.9: the license is BSL-1.0, with SPDX headers, and the repository gains `README.md`, `LICENSE` and `SECURITY.md`.
 - §22.1: the `libcxx` preset, run by the gate.
+- D23: the M5 exit review. The document status is M0 to M5 implemented.
 
 ## Changes in 0.11
 
