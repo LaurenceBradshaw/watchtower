@@ -810,7 +810,7 @@ The user guide is [guide.md](guide.md) (D23). It covers:
 ```
 watchtower/
 ├── CMakeLists.txt        top level: options, shared build settings, targets
-├── CMakePresets.json     Linux presets: debug, asan, tsan, no-exceptions, gcc, release
+├── CMakePresets.json     Linux presets: debug, asan, tsan, no-exceptions, gcc, libcxx, release
 ├── vcpkg.json            test-only dependencies, behind the `tests` feature
 ├── README.md, LICENSE, SECURITY.md
 ├── .clang-format
@@ -1556,6 +1556,12 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
   - **`SECURITY.md`** states that the project makes no claims or guarantees about security.
   - **`README.md`** covers what Watchtower is and isn't, an example with its output, the targets, how to consume it, the documentation, building and the gate, and the license.
   - **Deferred:** `CONTRIBUTING.md`, the §26.8 review checklist and `CHANGELOG.md` wait. Required CI waits for a hosted repository.
+- **The libc++ job (stage 7, §26.6, carried from D17).**
+  - **The preset.** `libcxx` is a Debug build with clang-18 and `-stdlib=libc++`, and it runs the whole suite in the gate. The test dependencies are header-only, so vcpkg is unchanged.
+  - **`-fexperimental-library`.** libc++ 18 provides `std::jthread` and `<stop_token>` only behind this flag. Only the tests and the warehouse use them, not the library, so the flag is on the preset and nothing changes for users.
+  - **Hardening.** Debug builds define `_LIBCPP_HARDENING_MODE_DEBUG` as well as `_GLIBCXX_ASSERTIONS`. Each standard library ignores the other's macro. A planted out-of-bounds `operator[]` aborts under the preset.
+  - **Found.** Two tests built a wall-clock time by adding a steady-clock duration to `system_clock::time_point{}`. libstdc++'s `system_clock::duration` is nanoseconds, but libc++'s is microseconds, so the sum had a different type and didn't compile. Both now `duration_cast` to `system_clock::duration`. The library itself compiled unchanged.
+  - **Floating-point `std::to_chars`**, which `context_value` uses, works on libc++ 18, and its tests pass.
  the gate, a §26.8 API review of any public addition, the MUST audit, a coverage re-measure and benchmarks at milestone exit, and planted-bug checks of each stage's tests.
 
 ---
@@ -1568,6 +1574,7 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
 - §8, §15, §22 and §22.1: the `watchtower::json` target and JSON schema version 1, and nlohmann-json as a test-only dependency.
 - §8, §21, §22 and §22.1: integrations are examples in `examples/integrations/` and the user guide, `docs/guide.md`, rather than targets.
 - §22, §22.1 and §26.9: the license is BSL-1.0, with SPDX headers, and the repository gains `README.md`, `LICENSE` and `SECURITY.md`.
+- §22.1: the `libcxx` preset, run by the gate.
 
 ## Changes in 0.11
 

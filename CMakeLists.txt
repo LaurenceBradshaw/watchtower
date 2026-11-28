@@ -41,7 +41,11 @@ target_compile_options(watchtower_options INTERFACE
     $<$<NOT:$<BOOL:${WATCHTOWER_EXCEPTIONS}>>:-fno-exceptions>
 )
 
-target_compile_definitions(watchtower_options INTERFACE $<$<CONFIG:Debug>:_GLIBCXX_ASSERTIONS>)
+# each is ignored by the other standard library
+target_compile_definitions(watchtower_options INTERFACE
+    $<$<CONFIG:Debug>:_GLIBCXX_ASSERTIONS>
+    $<$<CONFIG:Debug>:_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_DEBUG>
+)
 
 if(WATCHTOWER_SANITIZE)
     target_compile_options(watchtower_options INTERFACE -fsanitize=${WATCHTOWER_SANITIZE} -fno-omit-frame-pointer)

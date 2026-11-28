@@ -46,6 +46,16 @@
             "cacheVariables": { "CMAKE_CXX_COMPILER": "/usr/bin/g++-12" }
         },
         {
+            "name": "libcxx",
+            "displayName": "Debug, libc++ (clang-18)",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_CXX_FLAGS": "-stdlib=libc++ -fexperimental-library",
+                "CMAKE_EXE_LINKER_FLAGS": "-stdlib=libc++ -fexperimental-library",
+                "CMAKE_SHARED_LINKER_FLAGS": "-stdlib=libc++ -fexperimental-library"
+            }
+        },
+        {
             "name": "release",
             "displayName": "Release, -Werror (clang-18)",
             "inherits": "base",
@@ -63,6 +73,7 @@
         { "name": "tsan",          "configurePreset": "tsan" },
         { "name": "no-exceptions", "configurePreset": "no-exceptions" },
         { "name": "gcc",           "configurePreset": "gcc" },
+        { "name": "libcxx",        "configurePreset": "libcxx" },
         { "name": "release",       "configurePreset": "release" }
     ],
     "testPresets": [
@@ -70,6 +81,7 @@
         { "name": "asan",          "configurePreset": "asan",          "output": { "outputOnFailure": true } },
         { "name": "tsan",          "configurePreset": "tsan",          "output": { "outputOnFailure": true } },
         { "name": "no-exceptions", "configurePreset": "no-exceptions", "output": { "outputOnFailure": true } },
-        { "name": "gcc",           "configurePreset": "gcc",           "output": { "outputOnFailure": true } }
+        { "name": "gcc",           "configurePreset": "gcc",           "output": { "outputOnFailure": true } },
+        { "name": "libcxx",        "configurePreset": "libcxx",        "output": { "outputOnFailure": true } }
     ]
 }

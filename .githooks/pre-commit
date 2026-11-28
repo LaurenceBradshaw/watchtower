@@ -39,7 +39,7 @@ step()
     fi
 }
 
-presets=( debug asan tsan no-exceptions gcc )
+presets=( debug asan tsan no-exceptions gcc libcxx )
 
 for preset in "${presets[@]}" release; do
     if [ ! -d "build/$preset" ]; then

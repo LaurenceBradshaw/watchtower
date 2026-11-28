@@ -91,7 +91,7 @@ cmake --build --preset debug
 ctest --preset debug
 ```
 
-The other presets are `asan`, `tsan`, `no-exceptions`, `gcc` and `release`. `./.githooks/pre-commit` runs the whole gate: formatting, license headers, every preset, the packaging smoke tests and clang-tidy. To run it on each commit, enable it once with `git config core.hooksPath .githooks`.
+The other presets are `asan`, `tsan`, `no-exceptions`, `gcc`, `libcxx` and `release`. `./.githooks/pre-commit` runs the whole gate: formatting, license headers, every preset, the packaging smoke tests and clang-tidy. To run it on each commit, enable it once with `git config core.hooksPath .githooks`.
 
 ## License
 

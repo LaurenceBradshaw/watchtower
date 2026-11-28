@@ -359,7 +359,12 @@ TEST_CASE( "14 a stored result under non_pass is the result run returned" )
                                      .history_capacity  = 2,
                                      .history_retention = retention::non_pass,
                                      .steady_now        = [&now] { return now; },
-                                     .wall_now = [&now] { return std::chrono::system_clock::time_point {} + now.time_since_epoch(); },
+                                     .wall_now =
+            [&now]
+        {
+            return std::chrono::system_clock::time_point {} +
+                   std::chrono::duration_cast<std::chrono::system_clock::duration>( now.time_since_epoch() );
+        },
     } );
     const registration                    handle = reg.add( {
                                                                 .name = "a",

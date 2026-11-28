@@ -114,7 +114,11 @@ struct scripted
     {
         return {
             .steady_now = [this] { return now; },
-            .wall_now   = [this] { return system_clock::time_point {} + now.time_since_epoch(); }
+            .wall_now =
+                [this] {
+                    return system_clock::time_point {} +
+                           std::chrono::duration_cast<system_clock::duration>( now.time_since_epoch() );
+                }
         };
     }
 };
