@@ -1,7 +1,7 @@
 # Watchtower — Runtime Invariant Registry and Diagnostics Specification
 
 **Document status:** M0 to M5 implemented; M6 (MSVC and Windows) next  
-**Version:** 0.12  
+**Version:** 0.13  
 **Intended audience:** Library maintainers, implementers, reviewers, and prospective contributors  
 **Language baseline:** C++20  
 **Namespace:** `watchtower`  
@@ -723,7 +723,7 @@ These are recorded in a `result`, or returned as an unrecorded result, and never
 - Callback duration MUST be measured with a monotonic clock that is injectable for tests.
 - Benchmarks should include small rule sets and thousands of registered rules.
 
-No hard performance claims are made before benchmarks. Numeric targets (e.g. per-rule overhead of `run_category`, excluding the callback) will be set from a baseline measured at the end of M0.
+**Target.** At 10,000 rules, the per-rule overhead of `run_all`, excluding the check and with history recording, is at most 180 ns (D19). The benchmark judges it on the median of 9 samples (D23).
 
 ## 20. Testing
 
@@ -798,9 +798,9 @@ The user guide is [guide.md](guide.md) (D23). It covers:
 | Build system | CMake ≥ 3.24 and `CMakePresets.json` (Ninja). The presets use the vcpkg toolchain; the CMake project itself does not require vcpkg. |
 | Targets | `watchtower::core`, `watchtower::scheduler` and `watchtower::json`. Integrations are examples, not targets (§8). |
 | Dependencies | Every Watchtower target: the C++ standard library only (core by LOCKED-3, the others by D23). Tests: doctest, and nlohmann-json to parse the JSON target's output, through the vcpkg manifest's `tests` feature. |
-| Compilers (initial) | GCC 11+ and Clang 14+ on Linux. Primary development is on WSL. |
+| Compilers | GCC 11+ and Clang 14+ on Linux. Primary development is on WSL. |
 | Windows / MSVC | MSVC 19.30+ (VS 2022) support and CI are their own milestone, M6 |
-| Packaging | Added in M5 (D23). Install rules export `watchtower::core` and `watchtower::scheduler` for `find_package(watchtower)`, and are generated when `WATCHTOWER_INSTALL` is on, which by default it is only for the top-level project. Before 1.0 the package accepts only requests with the same minor version. `FetchContent` needs no setup, and builds none of Watchtower's tests, examples or benchmarks. |
+| Packaging | Install rules export every target, under `watchtower::`, for `find_package(watchtower)` (D23). They are generated when `WATCHTOWER_INSTALL` is on, which by default it is only for the top-level project. Before 1.0 the package accepts only requests with the same minor version. `LICENSE` is installed to `share/doc/watchtower`. `FetchContent` needs no setup, and builds none of Watchtower's tests, examples or benchmarks. |
 | Versioning | SemVer. No ABI-stability promise before 1.0. |
 | License | Boost Software License 1.0 (`BSL-1.0`, D23). Every source, CMake and script file carries an SPDX line, and the gate checks it. |
 | Formatting | The owner's `.clang-format`, at the repository root |
@@ -831,7 +831,7 @@ watchtower/
         └── diagnostics/      expected compiler diagnostics (D17)
 ```
 
-- `scheduler/` is added in M3 with the same shape.
+- `scheduler/` has the same shape as `core/`.
 - Windows presets are added in M6.
 
 **Build options** (all prefixed `WATCHTOWER_`):
@@ -842,6 +842,7 @@ watchtower/
 | `WERROR` | `OFF` | Treat warnings as errors |
 | `SANITIZE` | empty | `address,undefined` or `thread` |
 | `EXCEPTIONS` | `ON` | `OFF` builds with `-fno-exceptions` |
+| `INSTALL` | `ON` only when Watchtower is the top-level project | Generate the install rules and package config |
 
 Warnings, sanitizer flags and the exception setting apply to Watchtower's own targets only. They never propagate to a project that consumes Watchtower.
 
@@ -1029,9 +1030,9 @@ For shared builds:
 - **Versioning.** SemVer, with a `CHANGELOG.md`. (SemVer itself was decided in D12.)
 - **Deprecation.** A deprecation policy can be adopted, e.g. `[[deprecated]]` for at least one minor release before removal.
 - **ABI.** ABI checking with libabigail or abi-compliance-checker can be used from 1.0.
-- **Packaging smoke tests.** Once packaging lands (§22), a consumer project can be built against the installed package and through `FetchContent`.
+- **Packaging smoke tests.** A consumer project can be built against the installed package and through `FetchContent`.
 - **Pinned dependencies.** Test and tool dependencies can be pinned: doctest by exact version with `URL_HASH`, and CI tool versions explicitly.
-- **Repository files.** `CONTRIBUTING.md`, `SECURITY.md`, a review checklist based on §26.8, SPDX license headers (once the license is chosen), and required CI before merging to the main branch. M5 adds `README.md`, `LICENSE`, `SECURITY.md` and the SPDX headers (D23); the rest wait.
+- **Repository files.** `CONTRIBUTING.md`, `SECURITY.md`, a review checklist based on §26.8, SPDX license headers (once the license is chosen), and required CI before merging to the main branch.
 
 ### 26.10 When measures are decided
 
@@ -1051,9 +1052,7 @@ Before each milestone starts, the measures to apply to it are chosen from this c
 
 ## Appendix A — Decision record
 
-These decisions were made on 2026-11-25, when the 0.1 review comments were turned into this specification. Each entry gives the question, the options considered, the outcome, and why that outcome was chosen. The body of this specification already reflects every outcome; this appendix keeps the reasoning.
-
-New decisions are appended here, including the quality-assurance measures chosen for each milestone (§26.10).
+Each entry gives the question, the options considered, the outcome, and why that outcome was chosen. The body of this specification reflects every outcome; this appendix keeps the reasoning. D17 onwards also record the quality-assurance measures adopted for each milestone (§26.10).
 
 Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision document, because §25 refers to them.
 
@@ -1066,7 +1065,7 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
   - Return type: A `bool` only · B `verdict` only · C either.
   - Context: i message string only · ii ordered string key/value pairs · iii a map with typed (`variant`) values.
   - Diagnose callback: a returns `std::string` · b returns structured context.
-- **Outcome.** C + ii + a. ii is implemented so that moving to iii later is straightforward: `context_value` is an alias, and readers use `to_string` (§25).
+- **Outcome.** C + ii + a. `context_value` is a class holding text (D23), and readers use `to_string`, so moving to iii later is straightforward (§25).
 
   From the audit: a default-constructed `verdict` is `error`, so a check that forgets to set its result never passes.
 - **Why.**
@@ -1197,20 +1196,20 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
 - **Outcome.** As recommended:
   - a compiled CMake library
   - a standard-library-only core (LOCKED-3)
-  - `watchtower::core` and `watchtower::scheduler` targets
+  - `watchtower::core`, `watchtower::scheduler` and `watchtower::json` targets
   - GCC 11+ and Clang 14+
   - doctest for tests
   - the evaluator internal to the registry
   - SemVer with no ABI promise before 1.0
 
-  With three changes: packaging waits until a milestone needs it; MSVC and Windows get their own milestone (M6), because development is on WSL; and the license is chosen at the first release.
-- **Why.** A compiled library keeps internals out of user headers. A standard-library-only core is the point of LOCKED-3. The deferrals keep early milestones focused on the library itself.
+  MSVC and Windows are their own milestone (M6), because development is on WSL. Packaging and the license are in D23.
+- **Why.** A compiled library keeps internals out of user headers. A standard-library-only core is the point of LOCKED-3.
 
 ### D13 — v1 scope cuts
 
 *Resolves OPEN-8 and OPEN-12. See §4, §6.*
 
-- **Outcome.** All proposed cuts were accepted. Not in v1: dependency rules, async evaluation, library-driven parallel evaluation, an executor, compile-time stripping (a documented recipe instead), and retry. LOCKED-9 was rewritten to "never retries".
+- **Outcome.** Not in v1: dependency rules, async evaluation, library-driven parallel evaluation, an executor, compile-time stripping (a documented recipe instead), and retry. LOCKED-9 says Watchtower never retries.
 - **Why.** Each item lacked a use case, and each can be added later without breaking the v1 API. Built-in retry would hide flapping invariants, which are exactly what Watchtower exists to expose.
 
 ### D14 — Registry API surface
@@ -1252,43 +1251,29 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
 
 - **Adopted.**
   - **Warning set (§26.4).** The full list, with `-Werror` in the test, consumer-check and release builds. On GCC, also `-Wuseless-cast -Wduplicated-cond -Wduplicated-branches -Wlogical-op`.
-  - **clang-tidy (§26.4).** `bugprone-*`, `performance-*` and `concurrency-*` on `core/src` and the public headers, as errors. `performance-enum-size` is off, because enum widths are API and `outcome` must stay open. `bugprone-easily-swappable-parameters` is off: it fires only on the private `rule_id` constructor. Tests are not linted.
+  - **clang-tidy (§26.4).** `bugprone-*`, `performance-*` and `concurrency-*`, as errors, on the sources of core, the scheduler and `watchtower::json`, and on core's public headers. `performance-enum-size` is off, because enum widths are API and `outcome` must stay open. `bugprone-easily-swappable-parameters` is off: it fires only on the private `rule_id` constructor. Tests are not linted.
   - **Formatting check (§26.4)** with the project `.clang-format`.
-  - **Consumer-header check (§26.4).** `core/test/consumer/consumer.cpp` includes every public header and builds `rule`, `registry_options` and `result` with designated initialisers. It is compiled under the warning set with `-Werror`, as C++20 and as C++23.
-  - **Traceability (§26.1), light form.** Test names start with the spec section. There is no maintained table: at each milestone exit every MUST is checked against the tests.
-  - **Negative compile tests (§26.2).** `core/test/diagnostics/` checks that discarding `expected<T>`, `expected<void>` or `registration` warns. `static_assert`s reject checks returning `int` or a pointer, and copying a `registry` or `registration`.
-  - **Coverage baseline (§26.5), no floor.** Measured with llvm-cov at the end of M0: 96.1% of lines and 94.1% of branches in core. The remaining gaps are mostly unreachable in practice, such as the generation wrap after 2^32 removals.
-  - **Benchmark baseline (§26.7).** `core/bench/bench.cpp`, built when Watchtower is the top-level project and measured from the release preset. It uses no dependency. The M0 baseline, from clang-18 RelWithDebInfo under WSL2:
-
-    | Case | ns per op |
-    |---|---|
-    | `run`, trivial check | 66 |
-    | `run`, 4 threads on one rule | 185 |
-    | `run_all`, 10 rules, per rule | 84 |
-    | `run_all`, 10,000 rules, per rule | 90 |
-    | `run_all`, 10,000 disabled rules, per rule | 0.7 |
-
-    These were taken after the M0 exit review. Before it, `run_all` did not reserve its vectors and cost 475 ns per rule at 10,000 rules. The 4-thread case rose from 165 ns when the evaluation's reference to the definition began to be released under the lock (§17.3).
-
-  - **API review (§26.8)** of the M0 API, done as part of the M0 exit review.
-- **Deferred.**
-  - **Model-based harness (§26.2)** to M1, when history and aggregates make the state large enough to need a model.
-  - **Forced-interleaving hooks (§26.3)** to M4, when observers lengthen the in-flight window. Until then, one ordering is guarded only by review: the in-flight count must be incremented in the same locked section as step 2.
-  - **libc++ job and other build-matrix axes (§26.6)** to M5.
-- **Not adopted.** A TLA+ model of §17.3: the protocol is small and is covered by TSan and stress tests. Formal mutation testing with Mull: each stage's tests were instead checked against planted bugs while M0 was written.
-- **CI.** There is no CI host yet. `.githooks/pre-commit`, enabled with `git config core.hooksPath .githooks`, runs the formatting check, builds and tests the debug, asan, tsan, no-exceptions and gcc presets, builds release with `-Werror`, and runs clang-tidy. A hosted workflow can call the same script once a remote exists.
+  - **Consumer-header checks (§26.4).** Each target's `test/consumer/consumer.cpp` includes its public headers and builds every public aggregate with designated initialisers. It is compiled under the warning set with `-Werror`, as C++20 and as C++23.
+  - **Traceability (§26.1), light form.** Test names start with the spec section. There is no maintained table; instead every MUST is checked against the tests at each milestone exit.
+  - **Negative compile tests (§26.2).** `core/test/diagnostics/` checks that discarding `expected<T>`, `expected<void>`, the result of `find`, a `registration` or an `observer_registration` warns. `static_assert`s reject checks returning `int` or a pointer, and copying a `registry` or `registration`.
+  - **Coverage (§26.5)** is measured with llvm-cov at each milestone exit. There is no floor.
+  - **Benchmarks (§26.7).** `core/bench/` and `scheduler/bench/`, built when Watchtower is the top-level project and run from the release preset, with no dependency. The M0 baseline for `run_all` at 10,000 rules, 90 ns per rule, sets the first §19 target (D19).
+  - **Milestone exit review.** The MUST audit, a §26.8 API review of the milestone's public additions, a coverage re-measure and the benchmarks.
+  - **Planted-bug checks** in place of mutation testing. Each set of new tests is run against a reference implementation with deliberately planted bugs, and must catch every one.
+- **Not adopted.** A TLA+ model of §17.3: the protocol is small, and is covered by TSan and stress tests. Formal mutation testing with Mull: the planted-bug checks cover the same need at a fraction of the cost.
+- **CI.** There is no CI host. `.githooks/pre-commit`, enabled with `git config core.hooksPath .githooks`, is the gate. It runs the formatting and license-header checks, builds and tests the debug, asan, tsan, no-exceptions, gcc and libcxx presets, builds release with `-Werror`, runs the packaging smoke tests, and runs clang-tidy. A hosted workflow can call the same script once a remote exists.
 - **Deviation from §20.** GCC's AddressSanitizer does not run under WSL2, so ASan, UBSan and TSan run with Clang only. GCC builds and runs the suite without sanitizers.
 
 ### D18 — Choices made while applying the decisions
 
 *Reviewed and accepted on 2026-11-26. These were not covered explicitly by D1–D16.*
 
-- **Batch runs omit disabled rules.** This matches D4, where disabled results are not recorded, and keeps batches over mostly disabled registries cheap. `snapshot()` (M1) shows which rules are disabled.
-- **Recursion rejections are returned to the caller but not recorded.** Recording would count a non-evaluation as an evaluation, and would notify observers of rejections. A separate `recursion_rejections` counter was considered and rejected for now.
+- **Batch runs omit disabled rules.** This matches D4, where disabled results are not recorded, and keeps batches over mostly disabled registries cheap. `snapshot()` shows which rules are disabled.
+- **Recursion rejections are returned to the caller but not recorded.** Recording would count a non-evaluation as an evaluation, and would notify observers of rejections. A separate `recursion_rejections` counter was considered and rejected.
 - **The `last_*` times use the steady clock.** Staleness needs a clock that never jumps and must work without a wall clock. Wall-clock times are available from `started_at` in history. Optional wall-clock variants could be added later without breaking anything.
-- **The scheduler is not thread-safe, and has `unschedule`.** It is driven from one loop, so a lock would cost every call and protect nothing. Thread-safety can be added later compatibly, but could not be removed. `unschedule` stops a periodic rule without removing it from the registry. To be looked at again when M3 starts.
+- **The scheduler is not thread-safe, and has `unschedule`.** It is driven from one loop, so a lock would cost every call and protect nothing. Thread-safety can be added later compatibly, but could not be removed. `unschedule` stops a periodic rule without removing it from the registry.
 - **The default severity is `error`.** An unclassified rule is treated as a real problem, not understated.
-- **`errc::lifetime_conflict` was dropped.** Removal waits or defers and never rejects. A rejecting `remove` would push retry loops onto callers, and `~registration` could not report the error.
+- **There is no `errc::lifetime_conflict`.** Removal waits or defers and never rejects. A rejecting `remove` would push retry loops onto callers, and `~registration` could not report the error.
 - **A `remove` on a thread that is evaluating the rule returns immediately, even when other threads are evaluating it too (§17.3).** Waiting for the others would deadlock whenever one of them waits on this thread.
 - **A `rule_id` passed to a registry that did not issue it is not detected (§9).** A registry tag would make every ID bigger and every lookup slower to catch a rare bug, and a debug-only check would make debug and release layouts differ.
 
@@ -1301,64 +1286,25 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
   - **Self-check rules (§26.2), inside the harness.** After every operation, a second registry evaluates Watchtower rules over the first one's `snapshot()` and `history()`: the counts add up, history stays within capacity with strictly increasing sequence numbers, the streak is zero after a pass, the mean is total over count, and unrecorded results change nothing.
   - **Allocation-counting tests (§26.7)** for the two §19 MUSTs: a batch reaching 10 or 10,000 disabled rules makes the same number of allocations, and live allocations stay flat once history is full. They are a separate test executable that replaces global `operator new`, and run only in presets without sanitizers.
   - **Exact-output tests for the text reporter**, with expected text inline and injected clocks.
-  - **Concurrency tests extended to M1 state.** `snapshot()` and `history()` run concurrently with evaluations under TSan, and the final aggregates must equal the number of runs exactly (§20 test 16).
-  - **Benchmarks extended** with `run` recording history, `snapshot()` over 10,000 rules, and a failing check with a diagnose callback. **First §19 target:** at 10,000 rules, the per-rule overhead of `run_all`, excluding the check, stays within twice the M0 baseline of 90 ns, with history recording. Re-measured at M1 exit.
-  - **Carried over from D17:** the MUST audit, the §26.8 API review of the M1 additions, a coverage re-measure at milestone exit, and planted-bug checks of each stage's tests.
-- **Deferred.** Compiled documentation examples, until user documentation exists (M5 at the latest); the warehouse example and the consumer check stand in for now. A coverage floor stays unadopted. Forced-interleaving hooks stay in M4.
-- **Scope.** M1 history has a fixed capacity of 32 and keeps every recorded result. `history_capacity` and `history_retention` arrive in `registry_options` with M2. `to_string(outcome)` and `to_string(severity)` join M1, since the reporter needs them. The reporter API and format are in §15. The message used when a check throws stays "check threw an exception", and there is no "worst non-passing severity" helper in M1.
-- **M1 exit review (2026-11-27).**
-  - **MUST audit.** Every MUST and MUST NOT that applies to M1 maps to a test, a compile check or a review item. The one gap was that the consumer check did not build `rule_status` with designated initialisers; it does now.
-  - **API review (§26.8)** of `snapshot`, `history`, `rule_status`, `to_string` and `report`. `rule_status::mean_duration` gained `[[nodiscard]]` and `noexcept`; nothing else changed.
-  - **Coverage**, llvm-cov over core: 98.2% of lines and 97.5% of branches, up from 96.1% and 94.1% at M0. The gaps are the generation wrap and `expected` misuse paths.
-  - **Benchmarks**, clang-18 release under WSL2, with every rule's history full before timing:
-
-    | Case | ns per op |
-    |---|---|
-    | `run`, trivial check | 76 |
-    | `run`, 4 threads on one rule | 236 |
-    | `run`, failing check with diagnose | 108 |
-    | `history`, 32 results | 1014 |
-    | `snapshot`, 10,000 rules, per rule | 14 |
-    | `run_all`, 10 rules, per rule | 90 to 100 |
-    | `run_all`, 10,000 rules, per rule | 164 to 207, median 172 |
-    | `run_all`, 10,000 disabled rules, per rule | 0.7 |
-
-    The first §19 target, at most 180 ns per rule at 10,000 rules, is met by the median but not by every run. Full histories for 10,000 rules hold about 92 MB, since a `result` is 288 bytes, and each run copies one result into a slot that is likely out of cache.
+  - **Concurrency tests** run `snapshot()` and `history()` concurrently with evaluations under TSan, and the final aggregates must equal the number of runs exactly (§20 test 16).
+  - **The first §19 target.** At 10,000 rules, the per-rule overhead of `run_all`, excluding the check and with history recording, is at most 180 ns: twice the M0 baseline. The benchmarks also cover `run` recording history, `snapshot()` over 10,000 rules, and a failing check with a diagnose callback.
+- **Not adopted.** Compiling the documentation's snippets. The code in `docs/guide.md` and `README.md` is not compiled; the examples and the consumer checks are, and the guide points to them for complete code. A coverage floor.
+- **Scope.**
+  - When a check throws, the message is "check threw an exception", and the exception's text is in `result::exception`. Reporters print both.
+  - There is no "worst non-passing severity" helper. Applications loop over `snapshot()`.
 
 ### D20 — M2 quality-assurance measures and scope
 
 *Decided 2026-11-27 (§26.10, "M2" row).*
 
 - **Adopted.**
-  - **Model-based harness extended (§26.2).** Each sequence picks a history capacity (0, 1, 2, 5 or 32) and a retention mode, and the operations gain `clear` and `clear_all`. The self-check rules use the configured capacity, and under `non_pass` they check that no `pass` is stored.
+  - **Model-based harness extended (§26.2).** Each sequence picks a history capacity (0, 1, 2, 5 or 32) and a retention mode, and the operations include `clear` and `clear_all`. The self-check rules use the configured capacity, and under `non_pass` they check that no `pass` is stored.
   - **Allocation test for capacity 0 (§26.7).** With history disabled, a run whose result needs the heap makes no more allocations than producing the result itself, so no history copy is made.
-  - **Concurrency tests extended.** `clear` and `clear_all` race with `run_all`, `snapshot()` and `history()` under TSan. Counts still add up, and history never exceeds the capacity.
-  - **Carried over from D19:** the MUST audit, the §26.8 API review of the M2 additions, a coverage re-measure and benchmarks at milestone exit, and planted-bug checks of each stage's tests.
+  - **Concurrency tests.** `clear` and `clear_all` race with `run_all`, `snapshot()` and `history()` under TSan. Counts still add up, and history never exceeds the capacity.
 - **Scope.**
   - `history_capacity` and `history_retention` are fixed when the registry is constructed (§11.2).
   - `clear` resets every aggregate, `last_outcome` included, and keeps history storage (§14).
   - An evaluation in flight across a `clear` is recorded when it finishes. Dropping it would need a per-rule epoch and a new kind of unrecorded result.
-  - Library candidate 9, running a disabled rule on demand, is deferred to M3, where scheduled and unscheduled rules can be told apart.
-- **M2 exit review (2026-11-27).**
-  - **MUST audit.** The M2 MUSTs are "history MUST be bounded" (§19), now with a configurable capacity, and the `-fno-exceptions` build (§11.3). Both map to tests: the retention tests and the model's self-checks bound history at every capacity, the `clear` race checks the bound under TSan, and the gate builds without exceptions. §20 tests 9 and 20 are covered by the retention and clear tests. The consumer check now builds `registry_options` with all four members and calls `clear` and `clear_all`.
-  - **API review (§26.8)** of `retention`, `registry_options::history_capacity` and `history_retention`, `clear` and `clear_all`. `clear` returns the `[[nodiscard]]` `expected<void>`, like `enable` and `disable`. Neither function is `noexcept`, since both lock a `std::mutex`. `non_pass` means "not `pass`", so a future `degraded` outcome (§25) would be kept. Nothing changed.
-  - **Coverage**, llvm-cov over core's sources and headers with the main suite: 97.8% of lines and 96.7% of branches, against 97.7% and 96.0% for M1 measured the same way. The M1 figures recorded in D19 used a different file set. Every M2 line is covered. The gaps are unchanged: the generation wrap, `expected` misuse paths, and `to_string(outcome)` cases tested only at compile time.
-  - **Benchmarks**, clang-18 release under WSL2, medians of 7 runs alternating with an M1 build in the same session:
-
-    | Case | M1, ns per op | M2, ns per op |
-    |---|---|---|
-    | `run`, trivial check | 71 | 75 |
-    | `run`, trivial check, capacity 0 | | 63 |
-    | `run`, 4 threads on one rule | 227 | 222 |
-    | `run`, failing check with diagnose | 107 | 115 |
-    | `history`, 32 results | 979 | 1024 |
-    | `snapshot`, 10,000 rules, per rule | 12 | 12 |
-    | `run_all`, 10 rules, per rule | 90 | 96 |
-    | `run_all`, 10,000 rules, per rule | 193 | 184 |
-    | `run_all`, 10,000 rules, capacity 0, per rule | | 84 |
-    | `run_all`, 10,000 disabled rules, per rule | 0.7 | 0.7 |
-
-    M2 costs the same as M1 within noise. The first §19 target, at most 180 ns per rule at 10,000 rules, was missed by both builds' medians in this session. The machine was slower than at M1 exit, when M1's median was 172 ns. With history off the same batch costs 84 ns per rule, so about 100 ns of the 180 ns is copying results into history slots that are out of cache.
 
 ### D21 — M3 scope and quality-assurance measures
 
@@ -1369,47 +1315,15 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
   - Scheduling a rule again replaces its `every_ticks`, `every` or `sample`, and `on_signal` adds to a set (§13). The alternative, accumulating schedules, gave no way to remove only one of them.
   - A trigger that fires for a disabled or sampled-out rule still counts as fired, so re-enabling a periodic rule runs no backlog. Time running backwards makes nothing due.
   - Sampling uses a specified conversion from the generator's output, so a seed selects the same runs with every standard library.
-  - The D18 choices stand: the scheduler is not thread-safe, and has `unschedule`.
-  - Library candidate 9, running a disabled rule on demand, needs no API. An on-demand rule is enabled and left unscheduled, and the application calls `registry::run` for it. The warehouse example moves its periodic checks to `scheduler::poll`, so reconciliation stops toggling its rule.
+  - Running a rule on demand needs no API. An on-demand rule is enabled and left unscheduled, and the application calls `registry::run` for it.
+  - `signal`, `tick` and `poll` are not `[[nodiscard]]`, like `run_all`, because their results are recorded and observed anyway. The scheduling calls return `expected<void>`, which warns when discarded.
+  - There is no schedule index. A due rule costs about what `run_all` costs per rule, and an idle schedule a few nanoseconds to skip, so the linear scan allowed by §13 is enough.
 - **Adopted.**
   - **Scheduler model harness (§26.2).** A plain reference model of the scheduler runs over a real registry. Seeded random sequences of scheduling calls, `signal`, `tick`, `poll` with a fake time, enable, disable and remove are applied to both, and every returned result list is compared. The seed is printed on failure.
-  - **Benchmarks (§26.7)** for `signal`, `tick` and `poll` over 10 and 10,000 schedules, to check that the linear scan allowed by §13 is enough.
+  - **Benchmarks (§26.7)** for `signal`, `tick` and `poll` over 10 and 10,000 schedules.
   - **Allocation test (§26.7).** A `tick` or `poll` with nothing due allocates nothing.
   - **Concurrency test.** Under TSan, one thread drives the scheduler while others disable, enable and remove its rules and run them directly. Removed rules' schedules are dropped and nothing races.
-  - **Carried over from D20:** the MUST audit, the §26.8 API review of the scheduler, a coverage re-measure and benchmarks at milestone exit, and planted-bug checks of each stage's tests. The consumer check, clang-tidy and the gate extend to the scheduler target.
 - **Not adopted.** A libFuzzer harness (§26.5). The model harness's random sequences cover the same operations, and fuzzing would need its own build and a stored corpus.
-- **M3 exit review (2026-11-27).**
-  - **MUST audit.** The MUSTs that apply to M3 map to tests, build checks or review:
-    - "The registry MUST NOT require a scheduler" (§8): core builds and tests without the scheduler target.
-    - Rules not triggering the whole registry (§12.3): the trigger and poll tests check that only scheduled, due rules run.
-    - The disabled-rule cost (§19): reviewed in the batch helper, where a disabled rule costs one flag check. The tests check that a disabled rule is not evaluated and makes no sampling draw, and that a batch with nothing due allocates nothing.
-    - `-fno-exceptions` and TSan (§20): the scheduler builds and passes in every preset, and its concurrency test runs under TSan.
-    - "The registry MUST outlive the scheduler" (§13) is a precondition. The header now states it.
-  - **API review (§26.8)** of `scheduler`:
-    - The single-argument constructor is `explicit`, and a `const registry&` is rejected. Copying and moving are deleted.
-    - `signal`, `tick` and `poll` are not `[[nodiscard]]`, like `run_all`, because their results are recorded anyway. The scheduling calls return `expected<void>`, which warns when discarded.
-    - No function is `noexcept`, since every one may allocate or lock.
-    - The registry's public API is unchanged. The scheduler uses private members through `friend`.
-    - The §25 extensions stay open. An executor overload can be added next to the batch functions. Scheduler-computed staleness can use the period and last run the scheduler already keeps.
-    - The scheduler's private record types are in its public header, as the registry's entry type is in its own.
-    - Nothing changed apart from the precondition comment.
-  - **Coverage**, llvm-cov:
-    - Scheduler, over its own suite: 100% of lines and branches.
-    - Core, over the core and scheduler suites together: 97.9% of lines and 96.8% of branches, against 97.8% and 96.7% at M2. The missed lines are unchanged. The scheduler suite is needed for the core figure, because only it reaches the registry's scheduler helpers.
-  - **Benchmarks**, clang-18 release under WSL2, medians of 5 runs:
-
-    | Case | 10 schedules | 10,000 schedules |
-    |---|---|---|
-    | `signal`, all due, per rule | 107 | 235 |
-    | `tick`, all due, per rule | 102 | 243 |
-    | `poll`, all due, per rule | 100 | 233 |
-    | `signal`, none due, per schedule | 6.3 | 6.6 |
-    | `tick`, none due, per schedule | 1.1 | 3.4 |
-    | `poll`, none due, per schedule | 0.8 | 3.8 |
-
-    A batch costs about what `run_all` does per rule, and an idle schedule costs a few nanoseconds to skip, so the linear scan allowed by §13 is enough and no index is needed.
-
-    Core costs the same as at M2. Measured alternately with a build of the M2 commit, `run_all` at 10,000 rules has a median of 200 ns against M2's 207 ns. The first §19 target, at most 180 ns, was missed by both builds in this session, as at M2's exit. That makes it environmental for now, but the margin has gone in two sessions running, so the target should be looked at again when M5's performance work starts.
 
 ### D22 — M4 scope and quality-assurance measures
 
@@ -1417,182 +1331,72 @@ Option letters (A/B/C, i/ii/iii, a/b) are kept from the original decision docume
 
 - **Scope.**
   - Removing an observer waits for whole passes (§16). The observer list is captured in step 9's existing locked section, and the pass ends in step 11's, so notifying observers takes no extra lock. The alternative was a per-observer in-flight count, which would let a removal skip observers not yet reached, but at the cost of two atomic operations per observer per result and a harder protocol to verify.
-  - `on_observer_error` also receives the result, so the hook can say which rule the observer failed on (§11.2).
+  - `on_observer_error` also receives the result, so the hook can say which rule the observer failed on (§11.2). It is the last member of `registry_options`, so existing designated initialisers stay valid.
   - `observer_registration::release()` returns nothing. A released observer stays registered until the registry is destroyed. There is no observer ID and no `remove_observer`.
-  - Library candidate 3, logging only changes of outcome, needs no library helper. The warehouse example's monitor becomes an observer that does it. "Common observers" helpers remain a §25 extension built on the public API.
+  - Removing an observer allocates the replacement list in a `noexcept` function, so running out of memory there terminates, as it does in rule removal.
+  - Logging only changes of outcome needs no library helper: it is an observer that remembers each rule's last outcome, as the warehouse example's `health_monitor` does. "Common observers" helpers remain a §25 extension built on the public API.
 - **Adopted.**
   - **Observers in the model-based harness (§26.2).** Observers are added, removed and released, some of them throwing. Every recorded result must reach exactly the observers live when it was recorded, in registration order, and `observer_error_count()` must match the model.
   - **Concurrency and stress tests (§26.3)** under TSan: observer registrations created and destroyed while other threads run rules, removal waiting for passes on other threads, and an observer removing itself.
-  - **Allocation tests (§26.7).** With no observers, a run allocates no more than before. With observers registered, notifying them allocates nothing.
+  - **Allocation tests (§26.7).** With no observers, a run allocates nothing extra. With observers registered, notifying them allocates nothing.
   - **Benchmarks** for `run` with 0, 1 and 10 observers.
-  - **Carried over from D21:** the MUST audit, the §26.8 API review of the M4 additions, a coverage re-measure and benchmarks at milestone exit, and planted-bug checks of each stage's tests.
-- **Not adopted.** Forced-interleaving hooks (§26.3), which D17 deferred to M4. The removal orderings are reached instead by checks and observers that block on flags, as in the M0 to M3 tests, together with TSan and the stress tests. The ordering D17 left to review still is: the in-flight count is incremented in the same locked section as step 2.
-- **M4 exit review (2026-11-27).**
-  - **MUST audit.** The MUSTs that apply to M4 map to tests, build checks or review:
-    - No lock is held while an observer runs (§12.1, §17.1). Tests have observers call `snapshot`, `history`, `run`, `remove` and `add_observer`.
-    - The registry MUST outlive every `observer_registration` (§17.3). Observer registrations count towards the live handles that the registry's destructor asserts on in debug builds, which is reviewed rather than tested, as for `registration`.
-    - "Observer code MUST be safe" for concurrent calls (§16) is a requirement on users. The warehouse example's observer takes a mutex.
-    - §20 tests 14, 15, 21 and 23 (mutation from observers, observer exceptions, re-running the triggering rule, and `observer_registration` destruction and `release`) are covered by the observer, observer-error and concurrency tests.
-    - `-fno-exceptions`: everything builds and passes, and the observer error count stays 0.
-  - **Orderings guarded by review.** Two orderings can't be forced without the hooks left out above:
-    - The step 2 ordering from D17.
-    - When a pass is the last holder of a replaced observer list, step 11 releases it after unlocking, then relocks to notify `idle_`. Without the relock, a waiting removal can miss its wakeup. The tests pass almost every time without it, so it is checked by review.
-  - **API review (§26.8)** of `observer`, `observer_registration`, `add_observer`, `observer_error_count` and `on_observer_error`:
-    - `observer_registration` is `[[nodiscard]]` (with a diagnostics test), move-only with `noexcept` moves, not default-constructible, and `release()` is `noexcept`.
-    - `add_observer` and `observer_error_count` are `[[nodiscard]]`, and the count is `const noexcept`.
-    - `on_observer_error` is the last member of `registry_options`, so existing designated initialisers stay valid.
-    - The private `remove_observer` is `noexcept` but allocates the new list, so running out of memory there terminates, as it already does in rule removal.
-    - The §25 extensions stay open: observer helpers are plain observers, and concurrent observer calls were already allowed.
-    - No public change came out of the review. Internally, the pass marks lost an owner field, because an observer entry belongs to one registry's lists. A test checks that removing another registry's observer from inside a pass still waits.
-  - **Coverage**, llvm-cov, core over the core and scheduler suites together: 97.9% of lines and 96.4% of branches, against 97.9% and 96.8% at M3. The new gaps are two guards in observer removal that a live `observer_registration` can't reach. The scheduler stays at 100%.
-  - **Benchmarks**, clang-18 release under WSL2, medians of 12 runs alternating with a build of the M3 commit:
+- **Not adopted.** Forced-interleaving hooks (§26.3). The removal orderings are reached instead by checks and observers that block on flags, together with TSan and the stress tests.
+- **Orderings guarded by review.** Two orderings can't be forced without those hooks:
+  - The in-flight count is incremented in the same locked section as step 2.
+  - When a pass is the last holder of a replaced observer list, step 11 releases it after unlocking, then relocks to notify waiting removals. Without the relock, a waiting removal can miss its wakeup.
 
-    | Case | M3, ns | M4, ns |
-    |---|---|---|
-    | `run`, trivial check | 76 | 76 |
-    | `run`, trivial check, 1 observer | | 79 |
-    | `run`, trivial check, 10 observers | | 98 |
-    | `run_all`, 10 rules, per rule | 94 | 93 |
-    | `run_all`, 10,000 rules, per rule | 179 | 194 |
+### D23 — M5 scope and quality-assurance measures
 
-    An observer costs about 2 ns per call, and a run with none costs the same as before. At 10,000 rules M4's median is 8% higher, but the ranges overlap almost entirely (165 to 209 ns against 168 to 231 ns). With no observers, the only work M4 adds per rule is copying and moving an empty `shared_ptr`. The first §19 target, at most 180 ns, was met by the M3 build and missed by M4 in this session, so it remains the item to look at when M5's performance work starts.
+*Decided 2026-11-27 (§26.10, "M5" row).*
 
-### D23 — M5 opening: performance work and macros
-
-*Decided 2026-11-27 (§26.10, "M5" row). M5 opens with these two items. Its other items (JSON output, observer integration examples, packaging and its smoke tests, user documentation, repository files and the libc++ job) are decided when their stages start.*
-
-- **Performance (§19, §26.7).**
-  - **Measured at opening**, clang-18 release under WSL2, eight single runs of the M4 tree: `run` of a trivial check took 75 to 82 ns. `run_all` at 10,000 rules took 178 to 230 ns per rule, so a single run can meet or miss the first §19 target. With history off, the same batch takes about 85 ns. That makes copying results into out-of-cache history slots about 115 ns of the 10,000-rule figure. Uncontended locking is about 16% of the profile.
-  - **Prototyped, not adopted.**
-    - Storing history as a slimmer internal record: `run_all` at 10,000 rules fell to about 167 ns, and `history()` reads became about 40% slower.
-    - Doing step 11's work inside step 9's locked section when no observers are registered: about 4 ns per run, at the cost of a second exit path that only review can check.
-  - **Adopted.** Each benchmark case is timed 9 times and reports its median, with the minimum and maximum. The target is judged on the median. There is no library change, and the target stays at 180 ns.
-  - **Stage 1 result (2026-11-27).** Eight runs of the core benchmark, alternating the working tree with a build of the M4 commit (ddc66c8). Both builds have the same library and the new benchmark:
-
-    | Case | Medians over the 8 runs, ns |
-    |---|---|
-    | `run`, trivial check | 75.8 to 78.6 |
-    | `run_all`, 10,000 rules, per rule | 184 to 228 |
-
-    The median removes outliers within a run; one run's slowest sample was 367 ns. But the 10,000-rule median still moves by about 20% between runs, so most of the variation is between processes, not between samples. The target was missed in all 8 runs. `run` and the other cases that fit in cache are stable to within 4%.
-  - **The miss is accepted (2026-11-27).** The first §19 target stays at 180 ns and is recorded as missed in this environment. The 10,000-rule case holds about 92 MB of history, so under WSL2 it measures memory placement as much as the library, and the change that would meet it, a slimmer history record, costs `history()` reads more than the target is worth. The benchmark still prints the verdict and exits non-zero on a miss. The case is re-measured at M5 exit and on the M6 Windows machines.
-- **Macros: none.**
+- **Benchmark method (§26.7).** Each case is timed 9 times and reports its median, with the minimum and maximum, and targets are judged on the median. Most of the variation is between processes, so a single sample per run was too noisy to judge a target by.
+- **The first §19 target is not enforced in this environment.** It stays at 180 ns, and the benchmark prints the verdict and exits non-zero on a miss. Under WSL2 the 10,000-rule case holds about 92 MB of history (a `result` is 288 bytes) and its median moves by about 20% between processes, so it measures memory placement as much as the library. It is judged on the M6 Windows machines.
+  - **Not adopted:** storing history as a slimmer internal record, which meets the target but makes `history()` reads about 40% slower. Doing step 11's work inside step 9's locked section when no observers are registered, which saves about 4 ns per run at the cost of a second exit path that only review can check.
+- **No macros.**
   - The spec allows `WATCHTOWER_`-prefixed macros (§11.1, §26.8). But LOCKED-4 rules out the usual registration macros, and C++20 already covers source locations and deferred evaluation. What remains is stringifying an expression or a name.
-  - In the warehouse example, messages are written for people, and context keys mostly differ from the expressions that produce the values, so stringified text would read worse. A macro that returns a failing verdict also hides a `return`.
-  - The verbosity the example does have is `std::to_string` on every context value, and `add(...).value()` in member initialisers. The first is handled without a macro in stage 2 (library candidate 6). The second goes into the quick-start guidance (candidate 7).
-- **Context values from numbers (stage 2, library candidate 6).** `context_value` stops being an alias for `std::string` and becomes a class that holds text and converts implicitly from strings, `bool`, integers and floating-point values (§10.2). The other option was a factory function returning the pair. It would have been purely additive but saved only a few characters per entry. The class changes a public type, but only for code that used a value directly as a `std::string`, which §10.2 already said not to do. One of the repository's own tests did, and now calls `to_string`. It also moves context towards §25's typed values, because the constructors are already the ones typed values would need.
-- **Stage 2 API review (§26.8), 2026-11-27.**
-  - `to_string` is `[[nodiscard]]`. The constructors that copy or format text can allocate, so they aren't `noexcept`. The default constructor and `operator==` are implicitly `noexcept`.
-  - Misuse is caught at compile time, and tests cover it: character types, pointers other than `const char*`, `nullptr`, and enumerations don't convert. A null `const char*` that isn't the literal `nullptr` is a precondition violation, as it is for `std::string`.
-  - `context_number` is a new public name. It follows §11.1 and is named in §10.2, so users can constrain their own helpers with it.
-  - `sizeof(context_value)` equals `sizeof(std::string)`, so `result` is unchanged. `verdict.h` now includes `<charconv>`.
-  - §25 stays open. Typed storage can replace the text behind the same constructors and `to_string`.
-  - The warehouse example drops all 17 `std::to_string` calls, and its output and exit status are unchanged.
-- **Packaging (stage 3, §22, §26.9).** Install rules and a package config file for `find_package(watchtower)`, with both targets in one export set and no components. The package is versioned `SameMinorVersion` until 1.0, since a minor version may break the API before then, and `SameMajorVersion` after. Shared builds carry no `SOVERSION` before 1.0 (D12). `WATCHTOWER_INSTALL` defaults to on only for the top-level project.
-  - **Adopted: packaging smoke tests (§26.9)** in the gate. `test/package/smoke.sh` builds a consumer project that links only `watchtower::scheduler`:
-    - against static and shared installs
-    - and through `FetchContent`
-  - **What the smoke tests check:**
-    - no installed text file names the source tree
-    - requests for 0.0 and 0.2 both reject 0.1
-    - a `FetchContent` build skips Watchtower's tests, examples and benchmarks
-  - **Planted-bug checks of the smoke tests:** each of these was caught when planted in a reference build:
-    - same-major compatibility
-    - a missing namespace or export name
-    - core linked privately to the scheduler
-    - tests on by default
-    - a missing version file
-  - **Done (2026-11-27).** The smoke tests pass in the gate in about 22 s, and every other gate step is unchanged. Each target's headers are now a `FILE_SET HEADERS`, which also supplies its include path in the build tree.
-- **JSON output (stage 4, §15).**
-  - **The writer.** It is written by hand, with no dependency. A JSON library would make every consumer of `watchtower::json` provide it, and the package config would need `find_dependency`.
+  - Messages are written for people, and context keys mostly differ from the expressions that produce the values, so stringified text would read worse. A macro that returns a failing verdict also hides a `return`.
+  - The verbosity that remains is handled without macros: context values convert from numbers (§10.2), and the user guide gives the registration idiom.
+- **`context_value` is a class (§10.2).** It holds text and converts implicitly from strings, `bool`, integers and floating-point values.
+  - The other option was a factory function returning the pair, which would have been purely additive but saved only a few characters per entry.
+  - The class breaks only code that used a value directly as a `std::string`, which §10.2 already said not to do.
+  - It moves context towards §25's typed values, because its constructors are the ones typed values need. `sizeof(context_value)` equals `sizeof(std::string)`, so `result` keeps its layout.
+- **Packaging (§22, §26.9).**
+  - One export set, `watchtower::`, holding every target, with no components.
+  - The package is versioned `SameMinorVersion` until 1.0, since a minor version may break the API before then, and `SameMajorVersion` after. Shared builds carry no `SOVERSION` before 1.0 (D12).
+  - `WATCHTOWER_INSTALL` defaults to on only for the top-level project, so a `FetchContent` consumer installs nothing of Watchtower's.
+  - Each target's headers are a `FILE_SET HEADERS`, which supplies the include path in the build tree and the install rules for the headers.
+  - **Packaging smoke tests (§26.9)**, in the gate. `test/package/smoke.sh` builds a consumer project that links `watchtower::scheduler` and `watchtower::json` but not core, against static and shared installs and through `FetchContent`. It checks that no installed text file names the source tree, that requests for 0.0 and 0.2 both reject 0.1, that the headers and `LICENSE` are installed, and that a `FetchContent` build skips Watchtower's tests, examples and benchmarks.
+- **JSON output (§15).**
+  - **A hand-written writer.** A JSON library would make every consumer of `watchtower::json` provide it, and the package config would need `find_dependency`.
   - **Two functions.** `json::report` mirrors the text reporter. `json::line` serves observers that log JSON Lines.
-  - **Rule status separate.** Rule status goes in its own `rules` array rather than being merged into each result as the text reporter does. Nothing is lost, and consumers join on `name`.
-  - **Absent fields.** Optional members are left out rather than written as `null`, as the text reporter does.
-  - **Invalid UTF-8** is replaced byte by byte, so the output is always valid.
-  - **Adopted for testing:**
-    - exact-output tests of every field and encoding rule
-    - a seeded test that puts random bytes in every string field and parses the output
-    - a parse of real registry output
-    - a consumer-header check as C++20 and C++23
-    - `watchtower::json` in the packaging smoke tests and in clang-tidy
-  - **nlohmann-json is a test-only dependency** for parsing. It rejects invalid UTF-8 as well as invalid JSON, so the random-bytes test also proves the encoding.
-  - **Planted-bug checks.** Each of these was caught in a reference build:
-    - control characters written raw
-    - an unescaped backslash
-    - invalid UTF-8 passed through
-    - surrogates accepted
-    - a missing comma in context
-    - a cast instead of a floor for times before 1970
-    - `last_outcome` written as `null`
-  - **API review (§26.8)** of `json::report` and `json::line`. Both are `[[nodiscard]]`, take their input by `const` span or reference, and are not `noexcept`, since both allocate. `report` has the text reporter's signature in its own namespace. A future `degraded` outcome (§25) would reach the output through `to_string`, needing no writer change. Nothing changed.
-  - **Done (2026-11-27).** Every gate step passes, and the 16 JSON test cases make 3,015 assertions.
-- **Integration examples and the user guide (stage 5, §8, §21).**
-  - **Not targets.** §8 planned each integration as a separate target. An OpenTelemetry, Prometheus or gRPC target would put that library in vcpkg and in every gate preset, for an observer of about ten lines that calls the other library's API. Integrations are instead:
-    - two observers in `examples/integrations/`, using only the standard library, built and tested in the gate
-    - snippets in the user guide for metrics (prometheus-cpp, with a note for OpenTelemetry) and gRPC health, which are not compiled
-  - **The observers.**
-    - `json_lines(std::ostream&)` writes `json::line` and a newline for each result. It formats outside its lock and writes under a mutex shared by the observer's copies.
-    - `after_consecutive_failures(n, notify)` calls `notify` once when a rule's run of consecutive non-pass results reaches `n`, and again only after a pass. It counts per `rule_id` itself, because `snapshot()` on every result would copy every rule's status. Its count can therefore differ from `failure_streak` after `clear`. It calls `notify` with no lock held.
-  - **On-change notification** is already the warehouse's `health_monitor` (D22), so the guide points there.
-  - **The user guide** is `docs/guide.md`, covering the §21 list. It includes the registration idiom and the `value()` caveat from library candidate 7, and the scheduler thread recipe from candidate 5.
-  - **Builds without exceptions.** The integration example builds in every preset, including no-exceptions. The warehouse still needs exceptions.
-  - **Adopted for testing:**
-    - `json_lines`: the exact output against `json::line`, nothing for unrecorded results, and whole lines when four threads run rules at once
-    - `after_consecutive_failures`: the result that reaches `n`, re-arming on a pass, errors counting, a streak per rule, `n == 1`, a `notify` that runs another rule (which deadlocks if a lock is held; the test has a 60 s timeout), and exact counts with four threads
-    - the example program runs as a test
-  - **Planted-bug checks.** Each of these was caught in a reference build:
-    - `json_lines` without its mutex (tsan) or without the newline
-    - `>=` for `==` at the threshold
-    - no reset on a pass
-    - errors resetting the count
-    - one count for all rules
-    - `notify` called under the lock
-    - the count's map without its mutex (tsan)
-  - **Done (2026-11-27).** Every gate step passes. The integration tests and the example run in all five presets, including no-exceptions.
-- **License and repository files (stage 6, §22, §26.9).**
-  - **BSL-1.0.** It is permissive, and it requires the notice only in source copies, not in binaries. Watchtower is linked statically by default, so it ends up inside other people's executables. MIT would make them credit it in product documentation. Apache-2.0's patent grant isn't needed here, and costs more paperwork.
-  - **SPDX headers.** Every `.cpp`, `.h`, `CMakeLists.txt`, `.cmake` and `.sh` file, and the gate script, starts with the copyright line and `SPDX-License-Identifier: BSL-1.0`. A gate step fails on any file without it. The diagnostic tests now find their `// expect:` line by pattern, so it no longer has to be the first line.
-  - **Installed.** `LICENSE` is installed to `share/doc/watchtower`, and the smoke tests check it. `vcpkg.json` carries `"license": "BSL-1.0"`.
-  - **`SECURITY.md`** states that the project makes no claims or guarantees about security.
-  - **`README.md`** covers what Watchtower is and isn't, an example with its output, the targets, how to consume it, the documentation, building and the gate, and the license.
-  - **Deferred:** `CONTRIBUTING.md`, the §26.8 review checklist and `CHANGELOG.md` wait. Required CI waits for a hosted repository.
-- **The libc++ job (stage 7, §26.6, carried from D17).**
-  - **The preset.** `libcxx` is a Debug build with clang-18 and `-stdlib=libc++`, and it runs the whole suite in the gate. The test dependencies are header-only, so vcpkg is unchanged.
-  - **`-fexperimental-library`.** libc++ 18 provides `std::jthread` and `<stop_token>` only behind this flag. Only the tests and the warehouse use them, not the library, so the flag is on the preset and nothing changes for users.
-  - **Hardening.** Debug builds define `_LIBCPP_HARDENING_MODE_DEBUG` as well as `_GLIBCXX_ASSERTIONS`. Each standard library ignores the other's macro. A planted out-of-bounds `operator[]` aborts under the preset.
-  - **Found.** Two tests built a wall-clock time by adding a steady-clock duration to `system_clock::time_point{}`. libstdc++'s `system_clock::duration` is nanoseconds, but libc++'s is microseconds, so the sum had a different type and didn't compile. Both now `duration_cast` to `system_clock::duration`. The library itself compiled unchanged.
-  - **Floating-point `std::to_chars`**, which `context_value` uses, works on libc++ 18, and its tests pass.
-- **M5 exit review (2026-11-28).**
-  - **MUST audit.** The MUSTs that apply to M5 map to tests, build checks or review:
-    - Machine-readable output MUST use a stable, versioned schema (§15). Every JSON output starts with `"schema_version":1`, exact-output tests fix every member and its order, and §15 states when the version changes.
-    - Core depends only on the standard library (LOCKED-3), and by D23 so does every target. The package config has no `find_dependency`, and the smoke tests build a consumer against it with nothing else installed. The test-only dependencies sit behind vcpkg's `tests` feature.
-    - The library MUST build and pass its tests under `-fno-exceptions` (§11.3). The no-exceptions preset now also covers `watchtower::json` and the integration example.
-    - Documentation and examples MUST construct `rule` with designated initialisers (§9). The guide, the README and both examples do, by review.
-    - Code that switches on `outcome` MUST handle unknown values (§10.1). The JSON writer goes through `to_string`, and a test writes an unknown value as `"unknown"`. The integration tests' `switch` has a `default:`.
-    - Observer code MUST be safe for concurrent calls (§16). Both integration observers lock, and their four-thread tests run under TSan.
-    - §25's extensions stay open (§25): `context_value` is a class, so typed values remain addable, a new JSON member keeps the schema version, and a `degraded` outcome reaches JSON through `to_string`.
-    - The §20 CI MUSTs (ASan and UBSan, TSan, `-fno-exceptions`) are unchanged in the gate, which now also runs the `libcxx` preset and the license-header check.
-  - **API review (§26.8).** `json.h`, in stage 4. The integration observers are examples, not public API. `context_value` was reviewed in stage 2.
-  - **Coverage**, llvm-cov, core over the core and scheduler suites together: 98.2% of lines and 96.9% of branches, against 97.9% and 96.4% at M4. The rise comes from the `context_value` tests. The remaining gaps are `bad_expected_access` paths in `expected`'s other `value()` overloads, one `to_string` case, and the generation-wraparound guard in `registry.cpp`. `json.cpp` and the scheduler are at 100% of lines and branches over their own suites.
-  - **Benchmarks**, clang-18 release under WSL2, medians of 8 runs alternating with a build of the M4 commit (ddc66c8). Both builds use the current benchmark sources:
-
-    | Case | M0, ns | M4, ns | M5, ns |
-    |---|---|---|---|
-    | `run`, trivial check | 66 | 77 | 80 |
-    | `run`, 4 threads on one rule | 185 | 236 | 238 |
-    | `run_all`, 10 rules, per rule | 84 | 97 | 95 |
-    | `run_all`, 10,000 rules, per rule | 90 | 206 | 197 |
-    | `run_all`, 10,000 disabled rules, per rule | 0.7 | 0.7 | 0.7 |
-    | `poll`, 10,000 due, per rule | | 229 | 229 |
-
-    - **M4 to M5.** Every case is within the run-to-run spread, as expected: M5 changed no evaluation code. `context_value` affects only checks that build context.
-    - **M0 to M5.** The M0 figures were single runs, before history (M1) existed, and the cost since is the history and aggregates M1 and M2 added. `run_all` at 10,000 rules with history off is 86 ns, against 90 at M0, and `run` with history off is 67 ns, against 66.
-    - **The first §19 target**, at most 180 ns at 10,000 rules, was met in 1 of the 8 M5 runs and none of the M4 runs. It stays accepted as missed in this environment, as decided in stage 1, and is re-measured on the M6 Windows machines.
-  - **Planted-bug checks** were done for each stage's tests, and are recorded with the stages above.
-  - **M5 is complete.** `CONTRIBUTING.md`, the §26.8 review checklist and `CHANGELOG.md` remain deferred, and required CI waits for a hosted repository.
- the gate, a §26.8 API review of any public addition, the MUST audit, a coverage re-measure and benchmarks at milestone exit, and planted-bug checks of each stage's tests.
+  - **Rule status in its own array**, rather than merged into each result as the text reporter does. Nothing is lost, and consumers join on `name`.
+  - **Absent fields are omitted** rather than written as `null`, as in the text reporter.
+  - **Invalid UTF-8 is replaced byte by byte**, so the output is always valid.
+  - **Testing:** exact-output tests of every field and encoding rule; a seeded test that puts random bytes in every string field and parses the output; a parse of real registry output; and a consumer-header check. nlohmann-json is a test-only dependency for parsing. It rejects invalid UTF-8 as well as invalid JSON, so the random-bytes test also proves the encoding.
+- **Integrations are examples, not targets (§8, §21).**
+  - An OpenTelemetry, Prometheus or gRPC target would put that library in vcpkg and in every gate preset, for an observer of about ten lines that calls the other library's API.
+  - `examples/integrations/` has two observers that use only the standard library, built and tested in every preset, including no-exceptions:
+    - `json_lines(std::ostream&)` writes `json::line` and a newline for each result. It formats outside its lock, and writes under a mutex shared by the observer's copies.
+    - `after_consecutive_failures(n, notify)` calls `notify` once when a rule's run of consecutive non-pass results reaches `n`, and again only after a pass. It counts per `rule_id` itself, because calling `snapshot()` on every result would copy every rule's status; its count can therefore differ from `failure_streak` after `clear`. It calls `notify` with no lock held, so `notify` may run rules.
+  - The user guide has uncompiled snippets for prometheus-cpp, OpenTelemetry and gRPC health, and points to the warehouse's `health_monitor` for on-change notification.
+  - **Testing:** both observers' behaviour, including four-thread runs under TSan, and a `notify` that runs another rule. That test deadlocks if a lock is held, so it has a 60 s timeout. The example program runs as a test.
+- **User documentation (§21)** is `docs/guide.md`, with a top-level `README.md` as the entry point.
+- **License: BSL-1.0 (§22).**
+  - It is permissive, and requires the notice only in source copies, not in binaries. Watchtower is linked statically by default, so it ends up inside other people's executables; MIT would make them credit it in their product documentation. Apache-2.0's patent grant isn't needed, and costs more paperwork.
+  - Every `.cpp`, `.h`, `CMakeLists.txt`, `.cmake` and `.sh` file, and the gate script, starts with the copyright line and `SPDX-License-Identifier: BSL-1.0`, and the gate fails on any file without it. `LICENSE` is installed to `share/doc/watchtower`, and `vcpkg.json` names the license.
+  - `SECURITY.md` states that the project makes no claims or guarantees about security.
+- **Deferred:** `CONTRIBUTING.md`, the §26.8 review checklist and `CHANGELOG.md`. Required CI needs a hosted repository.
+- **The libc++ preset (§26.6).** `libcxx` is a Debug build with clang-18 and `-stdlib=libc++`, and runs the whole suite in the gate.
+  - It adds `-fexperimental-library`, because libc++ 18 provides `std::jthread` and `<stop_token>` only behind it. Only the tests and the warehouse use them, so nothing changes for users.
+  - Debug builds define `_LIBCPP_HARDENING_MODE_DEBUG` as well as `_GLIBCXX_ASSERTIONS`. Each standard library ignores the other's macro.
+  - Tests that build times from a duration convert it to the clock's own duration first, since `system_clock::duration` is nanoseconds in libstdc++ and microseconds in libc++.
 
 ---
+
+## Changes in 0.13
+
+- Appendix A records decisions and their reasons only. D17 to D23 drop the exit reviews, measurements, planted-bug lists and progress notes, and describe the current state; D1, D12 and D13 drop superseded wording.
+- §19 states the first performance target. §22 describes packaging as it is, and adds the `INSTALL` option. §22.1 and §26.9 drop progress notes.
 
 ## Changes in 0.12
 
